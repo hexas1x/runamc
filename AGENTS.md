@@ -54,6 +54,7 @@ runa/
 ├── crates/
 │   ├── core/               # runa-core: вся логика лаунчера
 │   │   ├── Cargo.toml
+│   │   ├── examples/embed.rs  # пример встраивания ядра в GUI/скрипт
 │   │   └── src/
 │   │       └── lib.rs      # пока только VERSION
 │   └── cli/                # runa-cli → бинарь `runa`
@@ -82,6 +83,7 @@ src/
 ├── install.rs      [x] оркестратор: план загрузки + запись метаданных
 ├── command.rs      [x] построение командной строки, подстановка плейсхолдеров
 ├── launch.rs       [x] распаковка нативов, spawn, логи, код выхода
+├── launcher.rs     [x] публичный фасад `Launcher` для GUI/скриптов
 └── loader/
     └── neoforge.rs [x] резолв версии, установка, мерж inheritsFrom
 ```
@@ -91,7 +93,9 @@ CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`,
 [--jobs N] [--dry-run]`, `runa launch <version> [--user NAME] [--root DIR]
 [--jobs N] [--no-assets] [--dry-run]`, `runa neoforge <mc> [--loader V]
 [--user NAME] [--root DIR] [--jobs N] [--no-assets] [--dry-run]`. Паипы
-(`| head`) не роняют процесс — `BrokenPipe` проглатывается.
+(`| head`) не роняют процесс — `BrokenPipe` проглатывается. `versions` и
+`inspect` поддерживают `--json`. GUI интегрируется через
+`runa_core::launcher::Launcher` (линковка библиотеки, не CLI-запросы).
 
 ## 4. Пайплайн установки и запуска (ваниль)
 
@@ -218,6 +222,11 @@ cargo run -p runa-cli -- info # запуск из исходников
 - [x] **M2 — NeoForge**: резолв, headless-install, мерж `inheritsFrom` с дедупом
       по `group:artifact[:classifier]` (loader важнее), запуск `neoforgeclient`.
       Проверено на 1.21.4 / NeoForge 21.4.161 (дошло до `Setting user`).
+- [x] **M2.1 — публичный API ядра**: `runa_core::launcher::Launcher`
+      (`list_versions`, `is_installed`, `plan`, `install_version`, `java`,
+      `command`, `launch`), `VersionInfo` с `Serialize`, `--json` у
+      `versions`/`inspect`, пример `examples/embed.rs`. GUI линкует это
+      напрямую, без CLI-запросов.
 - [ ] **M3 — GUI (опционально, отдельный проект)**: Tauri-обёртка над
       `runa-core`; ставится отдельно, сборка `runa` её не тянет.
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.

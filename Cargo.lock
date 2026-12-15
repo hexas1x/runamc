@@ -1215,6 +1215,7 @@ dependencies = [
  "indicatif",
  "reqwest",
  "runa-core",
+ "serde_json",
  "tokio",
 ]
 

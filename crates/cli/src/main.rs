@@ -43,11 +43,17 @@ enum Command {
         /// Print only the latest release and snapshot
         #[arg(long)]
         latest: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect a Minecraft version: resolver result for this platform
     Inspect {
         /// Minecraft version id (e.g. 1.21.4)
         version: String,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Download a version and its libraries/assets into the data directory
     Install {
@@ -121,8 +127,9 @@ async fn main() -> Result<()> {
             snapshots,
             old,
             latest,
-        } => versions(snapshots, old, latest).await?,
-        Command::Inspect { version } => inspect(&version).await?,
+            json,
+        } => versions(snapshots, old, latest, json).await?,
+        Command::Inspect { version, json } => inspect(&version, json).await?,
         Command::Install {
             version,
             root,
@@ -160,19 +167,26 @@ fn info() -> Result<()> {
     Ok(())
 }
 
-async fn versions(snapshots: bool, old: bool, latest: bool) -> Result<()> {
+async fn versions(snapshots: bool, old: bool, latest: bool, json: bool) -> Result<()> {
     let client = http::client()?;
     let manifest = VersionManifest::fetch(&client).await?;
 
     if latest {
-        print_lines([
-            format!("latest release:  {}", manifest.latest.release),
-            format!("latest snapshot: {}", manifest.latest.snapshot),
-        ])?;
+        if json {
+            print_json(&serde_json::json!({
+                "release": manifest.latest.release,
+                "snapshot": manifest.latest.snapshot,
+            }))?;
+        } else {
+            print_lines([
+                format!("latest release:  {}", manifest.latest.release),
+                format!("latest snapshot: {}", manifest.latest.snapshot),
+            ])?;
+        }
         return Ok(());
     }
 
-    let ids = manifest
+    let selected: Vec<_> = manifest
         .versions
         .iter()
         .filter(|version| {
@@ -181,13 +195,30 @@ async fn versions(snapshots: bool, old: bool, latest: bool) -> Result<()> {
                 || (snapshots && kind == "snapshot")
                 || (old && matches!(kind, "old_alpha" | "old_beta"))
         })
-        .map(|version| version.id.as_str());
+        .collect();
 
-    print_lines(ids)?;
+    if json {
+        let items: Vec<_> = selected
+            .iter()
+            .map(|version| {
+                serde_json::json!({
+                    "id": version.id,
+                    "type": version.kind,
+                    "releaseTime": version.release_time,
+                    "time": version.time,
+                    "url": version.url,
+                })
+            })
+            .collect();
+        print_json(&serde_json::json!(items))?;
+    } else {
+        print_lines(selected.iter().map(|version| version.id.as_str()))?;
+    }
+
     Ok(())
 }
 
-async fn inspect(version_id: &str) -> Result<()> {
+async fn inspect(version_id: &str, json: bool) -> Result<()> {
     let client = http::client()?;
     let manifest = VersionManifest::fetch(&client).await?;
     let entry = manifest
@@ -232,6 +263,24 @@ async fn inspect(version_id: &str) -> Result<()> {
         .and_then(|downloads| downloads.client.as_ref())
         .map(|client| format!("{} ({} bytes)", short_sha(&client.sha1), client.size))
         .unwrap_or_else(|| "-".to_string());
+
+    if json {
+        print_json(&serde_json::json!({
+            "id": version.id,
+            "type": version.kind,
+            "mainClass": version.main_class,
+            "java": java,
+            "assets": assets,
+            "libraries": {
+                "total": version.libraries.len(),
+                "allowed": allowed.len(),
+                "natives": natives,
+            },
+            "platform": { "os": env.os_name, "arch": env.os_arch },
+            "inheritsFrom": version.inherits_from,
+        }))?;
+        return Ok(());
+    }
 
     let mut lines = vec![
         format!("version:     {}", version.id),
@@ -433,6 +482,12 @@ async fn install_with_progress(client: &Client, plan: &InstallPlan, jobs: usize)
 
 fn short_sha(sha1: &str) -> &str {
     &sha1[..sha1.len().min(8)]
+}
+
+fn print_json(value: &serde_json::Value) -> io::Result<()> {
+    let text =
+        serde_json::to_string_pretty(value).map_err(|err| io::Error::other(err.to_string()))?;
+    print_lines([text])
 }
 
 /// Write lines to stdout, swallowing `BrokenPipe` so pipes like `| head` are fine.
