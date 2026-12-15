@@ -23,6 +23,12 @@ pub struct Config {
     pub jobs: usize,
     pub with_assets: bool,
     pub snapshots: bool,
+    /// Selected ZeroTier network ID (16 hex chars).
+    pub zerotier_network: Option<String>,
+    /// Default Minecraft TCP port for Runa's firewall rule.
+    pub zerotier_port: u16,
+    /// Apply firewall updates during a game session after one confirmation.
+    pub zerotier_auto_prepare: bool,
 }
 
 impl Default for Config {
@@ -36,6 +42,9 @@ impl Default for Config {
             jobs: 8,
             with_assets: true,
             snapshots: false,
+            zerotier_network: None,
+            zerotier_port: crate::net::DEFAULT_MINECRAFT_PORT,
+            zerotier_auto_prepare: false,
         }
     }
 }
@@ -91,6 +100,17 @@ impl Config {
             "jobs" => self.jobs = parse::<usize>(value, "jobs")?.max(1),
             "assets" | "with_assets" | "withAssets" => self.with_assets = parse_bool(value)?,
             "snapshots" => self.snapshots = parse_bool(value)?,
+            "zerotierNetwork" | "zerotier_network" => {
+                self.zerotier_network = if value.trim().is_empty() {
+                    None
+                } else {
+                    Some(crate::net::normalize_network_id(value)?)
+                }
+            }
+            "zerotierPort" | "zerotier_port" => self.zerotier_port = crate::net::parse_port(value)?,
+            "zerotierAutoPrepare" | "zerotier_auto_prepare" => {
+                self.zerotier_auto_prepare = parse_bool(value)?
+            }
             other => anyhow::bail!("unknown setting: {other}"),
         }
         Ok(())
@@ -116,6 +136,15 @@ impl Config {
             ("jobs".into(), self.jobs.to_string()),
             ("withAssets".into(), self.with_assets.to_string()),
             ("snapshots".into(), self.snapshots.to_string()),
+            (
+                "zerotierNetwork".into(),
+                self.zerotier_network.clone().unwrap_or_default(),
+            ),
+            ("zerotierPort".into(), self.zerotier_port.to_string()),
+            (
+                "zerotierAutoPrepare".into(),
+                self.zerotier_auto_prepare.to_string(),
+            ),
         ]
     }
 }
@@ -148,9 +177,17 @@ mod tests {
         config.set("user", "Steve").unwrap();
         config.set("memory", "8192").unwrap();
         config.set("assets", "false").unwrap();
+        config.set("zerotierNetwork", "8056C2E21C000001").unwrap();
+        config.set("zerotierPort", "25566").unwrap();
+        config.set("zerotierAutoPrepare", "true").unwrap();
         assert_eq!(config.user, "Steve");
         assert_eq!(config.memory_mb, 8192);
         assert!(!config.with_assets);
+        assert_eq!(config.zerotier_network.as_deref(), Some("8056c2e21c000001"));
+        assert_eq!(config.zerotier_port, 25566);
+        assert!(config.zerotier_auto_prepare);
+        assert!(config.set("zerotierNetwork", "bad").is_err());
+        assert!(config.set("zerotierPort", "0").is_err());
         assert!(config.set("nope", "1").is_err());
     }
 
@@ -159,6 +196,9 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.user, DEFAULT_USER);
         assert!(config.with_assets);
+        assert_eq!(config.zerotier_port, 25565);
+        assert!(!config.zerotier_auto_prepare);
+        assert!(config.zerotier_network.is_none());
         assert!(config.data_root().ends_with("runa"));
         assert!(crate::paths::config_file().ends_with("runa/config.json"));
     }

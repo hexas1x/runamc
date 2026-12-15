@@ -17,6 +17,7 @@ pub mod launcher;
 pub mod loader;
 pub mod meta;
 pub mod mods;
+pub mod net;
 pub mod paths;
 
 /// Launcher engine version.

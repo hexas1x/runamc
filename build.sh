@@ -95,6 +95,13 @@ chmod +x "dist/$BIN$EXT" 2>/dev/null || true
 
 echo "==> done: dist/$BIN$EXT"
 
+HELPER_SRC="$BIN_DIR/runa-net-helper$EXT"
+if [[ -f "$HELPER_SRC" ]]; then
+    cp "$HELPER_SRC" "dist/runa-net-helper$EXT"
+    chmod +x "dist/runa-net-helper$EXT" 2>/dev/null || true
+    echo "==> done: dist/runa-net-helper$EXT"
+fi
+
 if [[ "$GUI" -eq 1 ]]; then
     echo "==> building optional GUI (Qt/QML)"
     (cd gui && cargo build --release)

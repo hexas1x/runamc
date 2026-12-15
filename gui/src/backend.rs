@@ -10,11 +10,12 @@ use runa_core::config::Config;
 use runa_core::instance::{Instance, Loader};
 use runa_core::launcher::{LaunchSettings, VersionInfo};
 use runa_core::mods;
+use runa_core::net::{self, HelperReport, NetStatus, SavedServer};
 use runa_core::paths::{self, RootPaths};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::worker::{self, Event, RunRequest};
+use crate::worker::{self, Event, NetRequest, RunRequest};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -48,6 +49,8 @@ pub mod qobject {
         #[qproperty(bool, playing)]
         #[qproperty(bool, snapshots)]
         #[qproperty(bool, with_assets, cxx_name = "withAssets")]
+        #[qproperty(QString, net_json, cxx_name = "netJson")]
+        #[qproperty(bool, net_busy, cxx_name = "netBusy")]
         type Backend = super::BackendRust;
 
         #[qinvokable]
@@ -125,6 +128,54 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setRoot"]
         fn set_root(self: Pin<&mut Self>, path: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "refreshNet"]
+        fn refresh_net(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "selectZerotierNetwork"]
+        fn select_zerotier_network(self: Pin<&mut Self>, id: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "joinNetwork"]
+        fn join_network(self: Pin<&mut Self>, id: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "prepareNetwork"]
+        fn prepare_network(self: Pin<&mut Self>, id: &QString, port: i32);
+
+        #[qinvokable]
+        #[cxx_name = "updatePort"]
+        fn update_port(self: Pin<&mut Self>, port: i32);
+
+        #[qinvokable]
+        #[cxx_name = "resetNetwork"]
+        fn reset_network(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "applyZerotierPort"]
+        fn apply_zerotier_port(self: Pin<&mut Self>, port: i32);
+
+        #[qinvokable]
+        #[cxx_name = "applyZerotierAutoPrepare"]
+        fn apply_zerotier_auto_prepare(self: Pin<&mut Self>, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "addSavedServer"]
+        fn add_saved_server(self: Pin<&mut Self>, name: &QString, address: &QString, port: i32);
+
+        #[qinvokable]
+        #[cxx_name = "removeSavedServer"]
+        fn remove_saved_server(self: Pin<&mut Self>, index: i32);
+
+        #[qinvokable]
+        #[cxx_name = "confirmLanPort"]
+        fn confirm_lan_port(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "dismissLanPort"]
+        fn dismiss_lan_port(self: Pin<&mut Self>);
     }
 }
 
@@ -152,6 +203,8 @@ pub struct BackendRust {
     playing: bool,
     snapshots: bool,
     with_assets: bool,
+    net_json: QString,
+    net_busy: bool,
 
     root: PathBuf,
     rt: Runtime,
@@ -164,6 +217,13 @@ pub struct BackendRust {
     log_offset: u64,
     autostart: Option<String>,
     config: Config,
+    zerotier_status: NetStatus,
+    helper_report: HelperReport,
+    saved_servers: Vec<SavedServer>,
+    servers_error: Option<String>,
+    session_port: Option<u16>,
+    pending_lan_port: Option<u16>,
+    auto_session_approved: bool,
 }
 
 fn instances_json(instances: &[Instance], root: &RootPaths) -> String {
@@ -191,6 +251,51 @@ fn mods_json(root: &RootPaths, build: Option<&Instance>) -> String {
     serde_json::to_string(&mods).unwrap_or_else(|_| "[]".to_string())
 }
 
+fn build_net_json(
+    config: &Config,
+    zero_tier: &NetStatus,
+    helper: &HelperReport,
+    servers: &[SavedServer],
+    servers_error: &Option<String>,
+    session_port: Option<u16>,
+    pending_lan_port: Option<u16>,
+) -> String {
+    let selected = config.zerotier_network.as_deref();
+    let selected_net = zero_tier.selected(selected);
+    let effective_port = session_port.unwrap_or(config.zerotier_port);
+    let connection = selected_net
+        .and_then(|network| network.primary_address())
+        .map(|address| net::connection_address(&address, effective_port));
+    let state = helper.response.as_ref().and_then(|r| r.state.as_ref());
+    let prepared = state.is_some_and(|state| {
+        state.applied && selected.is_some_and(|id| state.network.eq_ignore_ascii_case(id))
+    });
+    let port_fresh = state.is_some_and(|state| state.port == effective_port);
+    let central_url = selected.map(|id| format!("{}/network/{id}", net::CENTRAL_URL));
+    let value = serde_json::json!({
+        "zeroTier": zero_tier,
+        "helper": helper,
+        "selectedNetwork": selected,
+        "port": effective_port,
+        "defaultPort": config.zerotier_port,
+        "autoPrepare": config.zerotier_auto_prepare,
+        "servers": servers,
+        "serversError": servers_error,
+        "lanPort": session_port,
+        "pendingLanPort": pending_lan_port,
+        "connectionAddress": connection,
+        "prepared": prepared,
+        "stateApplied": state.map(|state| state.applied).unwrap_or(false),
+        "stateNetwork": state.map(|state| state.network.clone()),
+        "statePort": state.map(|state| state.port),
+        "stateInterface": state.map(|state| state.interface.clone()),
+        "portFresh": port_fresh,
+        "centralUrl": central_url,
+        "platform": std::env::consts::OS,
+    });
+    serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string())
+}
+
 impl Default for BackendRust {
     fn default() -> Self {
         let config = Config::load();
@@ -216,6 +321,21 @@ impl Default for BackendRust {
             None => (String::new(), String::new(), String::new(), String::new()),
         };
         let instances_json = instances_json(&instances, &root_paths);
+        let zerotier_status = NetStatus::default();
+        let helper_report = HelperReport::default();
+        let (saved_servers, servers_error) = match net::load_servers(&root_paths) {
+            Ok(servers) => (servers, None),
+            Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+        };
+        let net_json = build_net_json(
+            &config,
+            &zerotier_status,
+            &helper_report,
+            &saved_servers,
+            &servers_error,
+            None,
+            None,
+        );
         let config_path = paths::config_file().display().to_string();
         let status = if instances.is_empty() {
             "Создайте первую сборку"
@@ -253,6 +373,8 @@ impl Default for BackendRust {
             playing: false,
             snapshots: config.snapshots,
             with_assets,
+            net_json: QString::from(net_json.as_str()),
+            net_busy: false,
             root,
             rt,
             tx,
@@ -264,6 +386,13 @@ impl Default for BackendRust {
             log_offset: 0,
             autostart: std::env::var("RUNA_AUTOSTART").ok(),
             config,
+            zerotier_status,
+            helper_report,
+            saved_servers,
+            servers_error,
+            session_port: None,
+            pending_lan_port: None,
+            auto_session_approved: false,
         }
     }
 }
@@ -283,6 +412,7 @@ impl qobject::Backend {
             )
         };
         worker::list_versions(&rt, root, tx, snapshots, jobs);
+        self.as_mut().refresh_net();
 
         let autostart = self.as_mut().rust_mut().autostart.take();
         if let Some(name) = autostart {
@@ -574,6 +704,281 @@ impl qobject::Backend {
             .set_status(QString::from("Каталог данных изменён"));
     }
 
+    pub fn refresh_net(self: Pin<&mut Self>) {
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_status(&rt, tx);
+    }
+
+    pub fn select_zerotier_network(mut self: Pin<&mut Self>, id: &QString) {
+        let raw = id.to_string();
+        let normalized = if raw.trim().is_empty() {
+            Ok(None)
+        } else {
+            net::normalize_network_id(&raw).map(Some)
+        };
+        match normalized {
+            Ok(network) => {
+                let mut config = self.as_ref().rust().config.clone();
+                config.zerotier_network = network;
+                {
+                    let mut rust = self.as_mut().rust_mut();
+                    rust.config = config.clone();
+                }
+                self.as_mut().persist();
+                self.as_mut().publish_net();
+                self.as_mut()
+                    .set_status(QString::from(if config.zerotier_network.is_some() {
+                        "Сеть ZeroTier выбрана"
+                    } else {
+                        "Сеть ZeroTier не выбрана"
+                    }));
+            }
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Некорректный network ID: {error:#}")));
+            }
+        }
+    }
+
+    pub fn join_network(mut self: Pin<&mut Self>, id: &QString) {
+        if *self.net_busy() {
+            return;
+        }
+        let network = match net::normalize_network_id(&id.to_string()) {
+            Ok(network) => network,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Некорректный network ID: {error:#}")));
+                return;
+            }
+        };
+        let mut config = self.as_ref().rust().config.clone();
+        config.zerotier_network = Some(network.clone());
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.config = config;
+        }
+        self.as_mut().persist();
+        self.as_mut().publish_net();
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_action(&rt, tx, NetRequest::Join(network.clone()));
+        self.as_mut().set_net_busy(true);
+        self.as_mut()
+            .set_status(QString::from(format!("Подключение к сети {network}…")));
+    }
+
+    pub fn prepare_network(mut self: Pin<&mut Self>, id: &QString, port: i32) {
+        if *self.net_busy() {
+            return;
+        }
+        let network = match net::normalize_network_id(&id.to_string()) {
+            Ok(network) => network,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Некорректный network ID: {error:#}")));
+                return;
+            }
+        };
+        let port = match u16::try_from(port)
+            .ok()
+            .and_then(|p| net::validate_port(p).ok())
+        {
+            Some(port) => port,
+            None => {
+                self.as_mut()
+                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                return;
+            }
+        };
+        let mut config = self.as_ref().rust().config.clone();
+        config.zerotier_network = Some(network.clone());
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.config = config;
+        }
+        self.as_mut().persist();
+        self.as_mut().publish_net();
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_action(&rt, tx, NetRequest::Prepare { network, port });
+        self.as_mut().set_net_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Подготовка сети и правил nftables…"));
+    }
+
+    pub fn update_port(mut self: Pin<&mut Self>, port: i32) {
+        if *self.net_busy() {
+            return;
+        }
+        let port = match u16::try_from(port)
+            .ok()
+            .and_then(|p| net::validate_port(p).ok())
+        {
+            Some(port) => port,
+            None => {
+                self.as_mut()
+                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                return;
+            }
+        };
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_action(&rt, tx, NetRequest::UpdatePort(port));
+        self.as_mut().set_net_busy(true);
+        self.as_mut().set_status(QString::from(format!(
+            "Обновление правила Runa на порт {port}…"
+        )));
+    }
+
+    pub fn reset_network(mut self: Pin<&mut Self>) {
+        if *self.net_busy() {
+            return;
+        }
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_action(&rt, tx, NetRequest::Reset);
+        self.as_mut().set_net_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Сброс настроек Runa…"));
+    }
+
+    pub fn apply_zerotier_port(mut self: Pin<&mut Self>, port: i32) {
+        let port = match u16::try_from(port)
+            .ok()
+            .and_then(|p| net::validate_port(p).ok())
+        {
+            Some(port) => port,
+            None => {
+                self.as_mut()
+                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                return;
+            }
+        };
+        let mut config = self.as_ref().rust().config.clone();
+        config.zerotier_port = port;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.config = config;
+        }
+        self.as_mut().persist();
+        self.as_mut().publish_net();
+    }
+
+    pub fn apply_zerotier_auto_prepare(mut self: Pin<&mut Self>, on: bool) {
+        let mut config = self.as_ref().rust().config.clone();
+        config.zerotier_auto_prepare = on;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.config = config;
+        }
+        self.as_mut().persist();
+        self.as_mut().publish_net();
+    }
+
+    pub fn add_saved_server(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        address: &QString,
+        port: i32,
+    ) {
+        let port = match u16::try_from(port).ok() {
+            Some(port) => port,
+            None => {
+                self.as_mut()
+                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                return;
+            }
+        };
+        let server = match net::validate_saved_server(&name.to_string(), &address.to_string(), port)
+        {
+            Ok(server) => server,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Сервер не сохранён: {error:#}")));
+                return;
+            }
+        };
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let mut servers = self.as_ref().rust().saved_servers.clone();
+        servers.push(server.clone());
+        match net::save_servers(&root, &servers) {
+            Ok(()) => {
+                {
+                    let mut rust = self.as_mut().rust_mut();
+                    rust.saved_servers = servers;
+                    rust.servers_error = None;
+                }
+                self.as_mut().publish_net();
+                self.as_mut()
+                    .set_status(QString::from(format!("Сервер {} сохранён", server.name)));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(format!(
+                    "Ошибка сохранения сервера: {error:#}"
+                )));
+            }
+        }
+    }
+
+    pub fn remove_saved_server(mut self: Pin<&mut Self>, index: i32) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let mut servers = self.as_ref().rust().saved_servers.clone();
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        if index >= servers.len() {
+            return;
+        }
+        let removed = servers.remove(index);
+        match net::save_servers(&root, &servers) {
+            Ok(()) => {
+                {
+                    let mut rust = self.as_mut().rust_mut();
+                    rust.saved_servers = servers;
+                    rust.servers_error = None;
+                }
+                self.as_mut().publish_net();
+                self.as_mut()
+                    .set_status(QString::from(format!("Сервер {} удалён", removed.name)));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(format!(
+                    "Ошибка сохранения сервера: {error:#}"
+                )));
+            }
+        }
+    }
+
+    pub fn confirm_lan_port(mut self: Pin<&mut Self>) {
+        let Some(port) = self.as_ref().rust().pending_lan_port else {
+            return;
+        };
+        if *self.net_busy() {
+            return;
+        }
+        let auto_prepare = self.as_ref().rust().config.zerotier_auto_prepare;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.pending_lan_port = None;
+            rust.session_port = Some(port);
+            if auto_prepare {
+                rust.auto_session_approved = true;
+            }
+        }
+        self.as_mut().publish_net();
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_action(&rt, tx, NetRequest::UpdatePort(port));
+        self.as_mut().set_net_busy(true);
+        self.as_mut().set_status(QString::from(format!(
+            "Обновление правила Runa на порт {port}…"
+        )));
+    }
+
+    pub fn dismiss_lan_port(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.pending_lan_port = None;
+        }
+        self.as_mut().publish_net();
+    }
+
     pub fn poll(mut self: Pin<&mut Self>) {
         let mut events = Vec::new();
         {
@@ -615,16 +1020,28 @@ impl qobject::Backend {
                         let mut rust = self.as_mut().rust_mut();
                         rust.log_path = Some(log);
                         rust.log_offset = 0;
+                        rust.session_port = None;
+                        rust.pending_lan_port = None;
+                        rust.auto_session_approved = false;
                     }
                     self.as_mut().set_log_text(QString::from(""));
                     self.as_mut().set_playing(true);
+                    self.as_mut().publish_net();
                 }
                 Event::Exited(code) => {
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        rust.session_port = None;
+                        rust.pending_lan_port = None;
+                        rust.auto_session_approved = false;
+                    }
                     self.as_mut().set_playing(false);
                     self.as_mut().set_busy(false);
                     self.as_mut().set_progress(0.0);
                     self.as_mut()
                         .set_status(QString::from(format!("Игра завершилась (код {code})")));
+                    self.as_mut().publish_net();
+                    self.as_mut().refresh_net();
                 }
                 Event::Error(error) => {
                     self.as_mut().set_playing(false);
@@ -642,6 +1059,19 @@ impl qobject::Backend {
                 Event::ModsChanged => {
                     self.as_mut().reload_mods();
                 }
+                Event::NetStatus(payload) => {
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        rust.zerotier_status = payload.zero_tier;
+                        rust.helper_report = payload.helper;
+                    }
+                    self.as_mut().publish_net();
+                }
+                Event::NetAction { text } => {
+                    self.as_mut().set_net_busy(false);
+                    self.as_mut().set_status(QString::from(text));
+                    self.as_mut().refresh_net();
+                }
             }
         }
 
@@ -650,6 +1080,89 @@ impl qobject::Backend {
 }
 
 impl qobject::Backend {
+    fn net_handle(self: Pin<&Self>) -> (tokio::runtime::Handle, UnboundedSender<Event>) {
+        let rust = self.rust();
+        (rust.rt.handle().clone(), rust.tx.clone())
+    }
+
+    fn publish_net(mut self: Pin<&mut Self>) {
+        let json = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            build_net_json(
+                &rust.config,
+                &rust.zerotier_status,
+                &rust.helper_report,
+                &rust.saved_servers,
+                &rust.servers_error,
+                rust.session_port,
+                rust.pending_lan_port,
+            )
+        };
+        self.as_mut().set_net_json(QString::from(&json));
+    }
+
+    fn on_lan_port_detected(mut self: Pin<&mut Self>, port: u16) {
+        let (prepared, busy, auto_prepare, approved) = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            if rust.session_port == Some(port) {
+                return;
+            }
+            let selected = rust.config.zerotier_network.as_deref();
+            let state = rust
+                .helper_report
+                .response
+                .as_ref()
+                .and_then(|response| response.state.as_ref());
+            let prepared = state.is_some_and(|state| {
+                state.applied && selected.is_some_and(|id| state.network.eq_ignore_ascii_case(id))
+            });
+            (
+                prepared,
+                rust.net_busy,
+                rust.config.zerotier_auto_prepare,
+                rust.auto_session_approved,
+            )
+        };
+        let auto_run = prepared && auto_prepare && approved && !busy;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.session_port = Some(port);
+            if !prepared {
+                rust.pending_lan_port = None;
+            } else if busy {
+                rust.pending_lan_port = Some(port);
+            } else if auto_run {
+                rust.pending_lan_port = None;
+            } else {
+                rust.pending_lan_port = Some(port);
+            }
+        }
+        self.as_mut().publish_net();
+        if !prepared {
+            self.as_mut().set_status(QString::from(format!(
+                "Open to LAN обнаружен на порту {port}; сеть Runa не подготовлена"
+            )));
+            return;
+        }
+        if busy {
+            return;
+        }
+        if auto_run {
+            let (rt, tx) = self.as_ref().net_handle();
+            worker::net_action(&rt, tx, NetRequest::UpdatePort(port));
+            self.as_mut().set_net_busy(true);
+            self.as_mut().set_status(QString::from(format!(
+                "Автообновление правила Runa на порт {port}…"
+            )));
+        } else {
+            self.as_mut().set_status(QString::from(format!(
+                "Обнаружен Open to LAN на порту {port}. Подтвердите обновление правила Runa."
+            )));
+        }
+    }
+
     /// Install (and optionally launch) the selected build on the runtime.
     fn start(mut self: Pin<&mut Self>, launch: bool) {
         let build = self.selected_instance().to_string();
@@ -788,9 +1301,13 @@ impl qobject::Backend {
             rust.log_offset = offset + bytes.len() as u64;
         }
         let chunk = String::from_utf8_lossy(&bytes);
+        let detected = chunk.lines().filter_map(net::parse_lan_port).last();
         let existing = self.log_text().to_string();
         self.as_mut()
             .set_log_text(QString::from(format!("{existing}{chunk}")));
+        if let Some(port) = detected {
+            self.as_mut().on_lan_port_detected(port);
+        }
     }
 
     /// Persist the current settings to the shared config file.

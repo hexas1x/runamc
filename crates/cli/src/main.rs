@@ -19,6 +19,7 @@ use runa_core::meta::library::Library;
 use runa_core::meta::manifest::VersionManifest;
 use runa_core::meta::rules::{Env, Features};
 use runa_core::meta::version::VersionJson;
+use runa_core::net;
 use runa_core::paths::RootPaths;
 
 /// Runa — an independent offline Minecraft launcher.
@@ -134,6 +135,11 @@ enum Command {
         #[command(subcommand)]
         action: InstanceAction,
     },
+    /// ZeroTier friends network diagnostics and helper actions
+    Net {
+        #[command(subcommand)]
+        action: NetAction,
+    },
     /// Show all commands and flags, or help for one command (e.g. `runa help instance mods`)
     Help {
         /// Command path, e.g. `instance mods`
@@ -211,6 +217,39 @@ enum InstanceAction {
 }
 
 #[derive(Subcommand)]
+enum NetAction {
+    /// Show ZeroTier, selected network and Runa firewall status
+    Status {
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
+    /// Join a ZeroTier network (16 hex chars) via the helper
+    Join {
+        /// ZeroTier network ID
+        #[arg(short = 'n', long)]
+        network: String,
+    },
+    /// Prepare a PRIVATE network and Runa's nftables table via the helper
+    Prepare {
+        /// ZeroTier network ID (default: selected in config)
+        #[arg(short = 'n', long)]
+        network: Option<String>,
+        /// Minecraft TCP port (default: config zerotierPort)
+        #[arg(short = 'p', long)]
+        port: Option<String>,
+    },
+    /// Update the open Minecraft port in Runa's firewall table
+    UpdatePort {
+        /// Minecraft TCP port
+        #[arg(short = 'p', long)]
+        port: String,
+    },
+    /// Remove Runa's firewall table and restore ZeroTier flags Runa changed
+    Reset,
+}
+
+#[derive(Subcommand)]
 enum ModsAction {
     /// List installed mod jars
     List,
@@ -285,6 +324,7 @@ async fn main() -> Result<()> {
         } => run_neoforge(mc, loader, user, root, jobs, no_assets, dry_run).await?,
         Command::Config { action, json } => config_cmd(action, json)?,
         Command::Instance { action } => instance_cmd(action).await?,
+        Command::Net { action } => net_cmd(action)?,
         Command::Help { command } => help_cmd(&command)?,
     }
 
@@ -1157,4 +1197,235 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn net_cmd(action: NetAction) -> Result<()> {
+    match action {
+        NetAction::Status { json } => net_status_cmd(json),
+        NetAction::Join { network } => {
+            let network = net::normalize_network_id(&network)?;
+            let response = invoke_net_helper(&["join", "--network", &network])?;
+            let mut config = Config::load();
+            config.zerotier_network = Some(network.clone());
+            config.save()?;
+            print_helper_message(&response, &format!("Подключение к сети {network}"));
+            Ok(())
+        }
+        NetAction::Prepare { network, port } => {
+            let config = Config::load();
+            let network = match network {
+                Some(value) => net::normalize_network_id(&value)?,
+                None => config.zerotier_network.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "сеть не выбрана: укажите --network или `runa config set zerotierNetwork <id>`"
+                    )
+                })?,
+            };
+            let port = match port {
+                Some(value) => net::parse_port(&value)?.to_string(),
+                None => config.zerotier_port.to_string(),
+            };
+            let response = invoke_net_helper(&["prepare", "--network", &network, "--port", &port])?;
+            let mut config = Config::load();
+            config.zerotier_network = Some(network);
+            config.save()?;
+            print_helper_message(&response, "Подготовка сети");
+            Ok(())
+        }
+        NetAction::UpdatePort { port } => {
+            let port = net::parse_port(&port)?.to_string();
+            let response = invoke_net_helper(&["update-port", "--port", &port])?;
+            print_helper_message(&response, "Обновление порта");
+            Ok(())
+        }
+        NetAction::Reset => {
+            let response = invoke_net_helper(&["reset"])?;
+            print_helper_message(&response, "Сброс настроек Runa");
+            Ok(())
+        }
+    }
+}
+
+fn net_status_cmd(json: bool) -> Result<()> {
+    let config = Config::load();
+    let paths = RootPaths::new(config.data_root());
+    let zt = net::fetch_status();
+    let helper = net::fetch_helper_report();
+    let servers = net::load_servers(&paths).unwrap_or_default();
+    let selected = zt.selected(config.zerotier_network.as_deref());
+    let connection = selected
+        .and_then(|network| network.primary_address())
+        .map(|address| net::connection_address(&address, config.zerotier_port));
+
+    if json {
+        print_json(&serde_json::json!({
+            "zeroTier": zt,
+            "helper": helper,
+            "selectedNetwork": config.zerotier_network,
+            "port": config.zerotier_port,
+            "autoPrepare": config.zerotier_auto_prepare,
+            "connectionAddress": connection,
+            "servers": servers,
+        }))?;
+        return Ok(());
+    }
+
+    let mut lines = Vec::new();
+    if let Some(node) = &zt.node {
+        lines.push(format!(
+            "ZeroTier: node {} · {} · {}",
+            node.node_id,
+            if node.online { "ONLINE" } else { "OFFLINE" },
+            if node.version.is_empty() {
+                "?"
+            } else {
+                &node.version
+            }
+        ));
+    } else if let Some(error) = &zt.error {
+        lines.push(format!("ZeroTier: {error}"));
+    }
+    if let Some(warning) = &zt.warning {
+        lines.push(format!("warning: {warning}"));
+    }
+    if zt.networks.is_empty() {
+        lines.push("Сети: нет данных".to_string());
+    } else {
+        lines.push("Сети:".to_string());
+        for network in &zt.networks {
+            let selected_mark = config
+                .zerotier_network
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&network.id));
+            let address = network.primary_address().unwrap_or_else(|| "-".to_string());
+            lines.push(format!(
+                "  {} {} {:<20} {:<11} {:<7} {} {}",
+                if selected_mark { "*" } else { " " },
+                network.id,
+                if network.name.is_empty() {
+                    "-"
+                } else {
+                    &network.name
+                },
+                network.status,
+                network.kind,
+                address,
+                network.interface.as_deref().unwrap_or("-")
+            ));
+            lines.push(format!(
+                "      flags: allowDefault={} allowGlobal={} allowManaged={}",
+                network.allow_default, network.allow_global, network.allow_managed
+            ));
+            if network.is_public() {
+                lines.push(format!(
+                    "      warning: PUBLIC-сеть — настройка запрещена; Central: {}",
+                    net::CENTRAL_URL
+                ));
+            }
+            if network.is_access_denied() {
+                lines.push(
+                    "      warning: ACCESS_DENIED — владелец сети должен авторизовать node ID в Central"
+                        .to_string(),
+                );
+            }
+            if !network.home_lan_routes.is_empty() {
+                lines.push(format!(
+                    "      warning: managed routes в LAN: {}",
+                    network.home_lan_routes.join(", ")
+                ));
+            }
+        }
+    }
+    lines.push(format!(
+        "Выбрана: {}",
+        config.zerotier_network.as_deref().unwrap_or("-")
+    ));
+    lines.push(format!(
+        "Порт Minecraft: {} (autoPrepare={})",
+        config.zerotier_port, config.zerotier_auto_prepare
+    ));
+    if let Some(address) = connection {
+        lines.push(format!("Адрес для подключения: {address}"));
+    }
+    if helper.installed {
+        if let Some(response) = &helper.response {
+            if let Some(state) = &response.state {
+                lines.push(format!(
+                    "Runa helper: сеть {}, {} TCP {}, applied={}",
+                    state.network, state.interface, state.port, state.applied
+                ));
+            } else {
+                lines.push("Runa helper: правил нет".to_string());
+            }
+            if let Some(nft) = &response.nft {
+                lines.push(format!(
+                    "nft: available={} table={:?} port={:?}{}",
+                    nft.available,
+                    nft.table_present,
+                    nft.port,
+                    nft.error
+                        .as_deref()
+                        .map(|error| format!(" error={error}"))
+                        .unwrap_or_default()
+                ));
+            }
+            if let Some(message) = &response.message {
+                lines.push(format!("helper: {message}"));
+            }
+        } else if let Some(error) = &helper.error {
+            lines.push(format!("Runa helper: {error}"));
+        }
+    } else {
+        lines.push(format!(
+            "Runa helper: {}",
+            helper.error.as_deref().unwrap_or("не установлен")
+        ));
+    }
+    Ok(print_lines(lines)?)
+}
+
+fn invoke_net_helper(args: &[&str]) -> Result<net::HelperResponse> {
+    let helper = net::find_net_helper().ok_or_else(|| {
+        anyhow::anyhow!("runa-net-helper не установлен; установите его: sudo ./install.sh --system")
+    })?;
+    let pkexec = net::find_executable("pkexec")
+        .ok_or_else(|| anyhow::anyhow!("pkexec не найден (нужен polkit)"))?;
+    let output = std::process::Command::new(pkexec)
+        .arg(&helper)
+        .args(args)
+        .output()
+        .map_err(|error| anyhow::anyhow!("не удалось запустить pkexec: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let response: net::HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
+        anyhow::anyhow!(
+            "helper не вернул JSON (код {}): {error}; stdout: {}; stderr: {}",
+            output.status,
+            stdout.trim(),
+            stderr.trim()
+        )
+    })?;
+    if !response.ok {
+        let mut message = response
+            .error
+            .clone()
+            .unwrap_or_else(|| "helper завершился с ошибкой".to_string());
+        if let Some(manual) = &response.manual {
+            message.push_str("\n\n");
+            message.push_str(manual);
+        }
+        anyhow::bail!(message);
+    }
+    Ok(response)
+}
+
+fn print_helper_message(response: &net::HelperResponse, fallback: &str) {
+    println!(
+        "{}",
+        response
+            .message
+            .as_deref()
+            .filter(|message| !message.is_empty())
+            .unwrap_or(fallback)
+    );
 }

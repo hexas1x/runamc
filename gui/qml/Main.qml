@@ -16,6 +16,7 @@ ApplicationWindow {
 
     property string createLoader: "vanilla"
     property int pendingVersion: 0
+    property string currentTab: "builds"
 
     Backend { id: api }
     ListModel { id: buildsModel }
@@ -126,12 +127,36 @@ ApplicationWindow {
         pendingVersion++;
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         anchors.margins: 14
-        spacing: 14
+        spacing: 10
 
-        // ---- sidebar: builds -------------------------------------------
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            RButton {
+                text: "Сборки"
+                compact: true
+                tone: window.currentTab === "builds" ? "primary" : "ghost"
+                onClicked: window.currentTab = "builds"
+            }
+            RButton {
+                text: "Друзья"
+                compact: true
+                tone: window.currentTab === "friends" ? "primary" : "ghost"
+                onClicked: window.currentTab = "friends"
+            }
+            Item { Layout.fillWidth: true }
+        }
+
+        RowLayout {
+            visible: window.currentTab === "builds"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 14
+
+            // ---- sidebar: builds -------------------------------------------
         Rectangle {
             Layout.fillHeight: true
             Layout.preferredWidth: 274
@@ -598,6 +623,15 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    FriendsPage {
+        visible: window.currentTab === "friends"
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        api: api
+        palette: palette
+    }
     }
 
     // ---- create build dialog -------------------------------------------

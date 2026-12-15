@@ -4,8 +4,10 @@
 # ~/.local/share/applications (respects XDG_DATA_HOME).
 #
 # Usage:
-#   ./install.sh              # install from ./dist into ~/.local
-#   ./install.sh --uninstall  # remove installed files
+#   ./install.sh                    # install from ./dist into ~/.local
+#   ./install.sh --uninstall        # remove installed user files
+#   sudo ./install.sh --system      # install runa-net-helper (root:root 755)
+#   sudo ./install.sh --system --uninstall  # remove the helper
 #   PREFIX=/usr/local ./install.sh  # custom prefix (may need permissions)
 #   ./install.sh -h | --help
 
@@ -16,15 +18,21 @@ cd "$ROOT"
 
 PREFIX="${PREFIX:-$HOME/.local}"
 UNINSTALL=0
+SYSTEM=0
+SYSTEM_HELPER="/usr/local/libexec/runa/runa-net-helper"
 
 usage() {
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --uninstall)
             UNINSTALL=1
+            shift
+            ;;
+        --system)
+            SYSTEM=1
             shift
             ;;
         --prefix)
@@ -43,6 +51,37 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$SYSTEM" -eq 1 ]]; then
+    if [[ $EUID -eq 0 ]]; then
+        SUDO=()
+    elif command -v sudo >/dev/null 2>&1; then
+        SUDO=(sudo)
+    else
+        echo "error: --system requires root or sudo (polkit helper is installed by the admin)" >&2
+        exit 1
+    fi
+
+    if [[ "$UNINSTALL" -eq 1 ]]; then
+        "${SUDO[@]}" rm -f "$SYSTEM_HELPER"
+        "${SUDO[@]}" rmdir "$(dirname "$SYSTEM_HELPER")" 2>/dev/null || true
+        echo "==> removed Runa helper: $SYSTEM_HELPER"
+        exit 0
+    fi
+
+    SRC_HELPER="$ROOT/dist/runa-net-helper"
+    if [[ ! -x "$SRC_HELPER" ]]; then
+        echo "error: built helper not found: $SRC_HELPER" >&2
+        echo "       build it first: ./build.sh" >&2
+        exit 1
+    fi
+    echo "==> installing runa-net-helper to $SYSTEM_HELPER (root:root, mode 755, no setuid)"
+    "${SUDO[@]}" install -Dm755 "$SRC_HELPER" "$SYSTEM_HELPER"
+    "${SUDO[@]}" chown root:root "$SYSTEM_HELPER"
+    "${SUDO[@]}" chmod 0755 "$SYSTEM_HELPER"
+    echo "==> done: helper installed; GUI/CLI invoke it through pkexec"
+    exit 0
+fi
 
 if [[ "$PREFIX" == "$HOME/.local" && -n "${XDG_DATA_HOME:-}" ]]; then
     DATA_DIR="$XDG_DATA_HOME"

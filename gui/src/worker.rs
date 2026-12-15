@@ -9,6 +9,7 @@ use runa_core::http;
 use runa_core::instance::Instance;
 use runa_core::launcher::{LaunchSettings, Launcher, VersionInfo};
 use runa_core::mods::{self, ModHit};
+use runa_core::net::{self, HelperReport, HelperResponse, NetStatus};
 use runa_core::paths::RootPaths;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedSender;
@@ -32,6 +33,22 @@ pub enum Event {
     ModResults(Vec<ModHit>),
     ModsChanged,
     Versions(Vec<VersionInfo>),
+    NetStatus(NetStatusPayload),
+    NetAction {
+        text: String,
+    },
+}
+
+pub struct NetStatusPayload {
+    pub zero_tier: NetStatus,
+    pub helper: HelperReport,
+}
+
+pub enum NetRequest {
+    Join(String),
+    Prepare { network: String, port: u16 },
+    UpdatePort(u16),
+    Reset,
 }
 
 /// Install the build's version/loader and, if `launch`, start the game.
@@ -233,6 +250,97 @@ pub fn list_versions(
             Err(error) => fail(&tx, error),
         }
     });
+}
+
+pub fn net_status(rt: &Handle, tx: UnboundedSender<Event>) {
+    rt.spawn(async move {
+        let payload = tokio::task::spawn_blocking(|| NetStatusPayload {
+            zero_tier: net::fetch_status(),
+            helper: net::fetch_helper_report(),
+        })
+        .await;
+        match payload {
+            Ok(payload) => {
+                let _ = tx.send(Event::NetStatus(payload));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::NetStatus(NetStatusPayload {
+                    zero_tier: NetStatus::unavailable(format!(
+                        "Не удалось выполнить диагностику ZeroTier: {error}"
+                    )),
+                    helper: HelperReport::default(),
+                }));
+            }
+        }
+    });
+}
+
+pub fn net_action(rt: &Handle, tx: UnboundedSender<Event>, request: NetRequest) {
+    rt.spawn(async move {
+        match run_net_action(request).await {
+            Ok(text) => {
+                let _ = tx.send(Event::NetAction { text });
+            }
+            Err(error) => {
+                let _ = tx.send(Event::NetAction {
+                    text: format!("{error:#}"),
+                });
+            }
+        }
+    });
+}
+
+async fn run_net_action(request: NetRequest) -> anyhow::Result<String> {
+    let args: Vec<String> = match request {
+        NetRequest::Join(network) => vec!["join".into(), "--network".into(), network],
+        NetRequest::Prepare { network, port } => vec![
+            "prepare".into(),
+            "--network".into(),
+            network,
+            "--port".into(),
+            port.to_string(),
+        ],
+        NetRequest::UpdatePort(port) => {
+            vec!["update-port".into(), "--port".into(), port.to_string()]
+        }
+        NetRequest::Reset => vec!["reset".into()],
+    };
+    let helper = net::find_net_helper().ok_or_else(|| {
+        anyhow::anyhow!("runa-net-helper не установлен; установите его: sudo ./install.sh --system")
+    })?;
+    let pkexec = net::find_executable("pkexec")
+        .ok_or_else(|| anyhow::anyhow!("pkexec не найден (нужен polkit)"))?;
+    let output = tokio::process::Command::new(pkexec)
+        .arg(&helper)
+        .args(&args)
+        .output()
+        .await
+        .map_err(|error| anyhow::anyhow!("не удалось запустить pkexec: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let response: HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
+        anyhow::anyhow!(
+            "helper не вернул JSON (код {}): {error}; stdout: {}; stderr: {}",
+            output.status,
+            stdout.trim(),
+            stderr.trim()
+        )
+    })?;
+    if !response.ok {
+        let mut message = response
+            .error
+            .clone()
+            .unwrap_or_else(|| "helper завершился с ошибкой".to_string());
+        if let Some(manual) = &response.manual {
+            message.push_str("\n\n");
+            message.push_str(manual);
+        }
+        anyhow::bail!(message);
+    }
+    Ok(response
+        .message
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| "Готово".to_string()))
 }
 
 fn fail(tx: &UnboundedSender<Event>, error: anyhow::Error) {
