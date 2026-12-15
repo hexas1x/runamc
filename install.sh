@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Runa — install the ready-built binaries into the user's system.
-# Installs `runa` + `runa-gui` into ~/.local/bin and a desktop entry into
-# ~/.local/share/applications (respects XDG_DATA_HOME).
+# Installs `runa`, `runa-gui`, and `runa-net-helper` plus a desktop entry.
+# Uses sudo automatically for system paths (e.g. the helper or a non-home prefix).
 #
 # Usage:
-#   ./install.sh                    # install from ./dist into ~/.local
-#   ./install.sh --uninstall        # remove installed user files
-#   sudo ./install.sh --system      # install runa-net-helper (root:root 755)
-#   sudo ./install.sh --system --uninstall  # remove the helper
-#   PREFIX=/usr/local ./install.sh  # custom prefix (may need permissions)
+#   ./install.sh                    # install into ~/.local + helper into /usr/local
+#   ./install.sh --no-helper        # skip runa-net-helper (no sudo needed)
+#   ./install.sh --prefix DIR       # custom prefix (sudo used outside ~)
+#   ./install.sh --uninstall        # remove installed files
 #   ./install.sh -h | --help
 
 set -euo pipefail
@@ -18,11 +17,35 @@ cd "$ROOT"
 
 PREFIX="${PREFIX:-$HOME/.local}"
 UNINSTALL=0
-SYSTEM=0
-SYSTEM_HELPER="/usr/local/libexec/runa/runa-net-helper"
+INSTALL_HELPER=1
+SYSTEM_HELPER="${RUNA_HELPER_PATH:-/usr/local/libexec/runa/runa-net-helper}"
 
 usage() {
     sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+run_privileged() {
+    if [[ $EUID -eq 0 ]]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        echo "error: sudo is required for system paths (or use --no-helper)" >&2
+        exit 1
+    fi
+}
+
+prefix_needs_root() {
+    [[ "$PREFIX" != "$HOME" && "$PREFIX" != "$HOME"/* ]]
+}
+
+prefix_install() {
+    local mode="$1" src="$2" dest="$3"
+    if prefix_needs_root; then
+        run_privileged install -Dm"$mode" "$src" "$dest"
+    else
+        install -Dm"$mode" "$src" "$dest"
+    fi
 }
 
 while [[ $# -gt 0 ]]; do
@@ -31,8 +54,8 @@ while [[ $# -gt 0 ]]; do
             UNINSTALL=1
             shift
             ;;
-        --system)
-            SYSTEM=1
+        --no-helper)
+            INSTALL_HELPER=0
             shift
             ;;
         --prefix)
@@ -52,37 +75,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "$SYSTEM" -eq 1 ]]; then
-    if [[ $EUID -eq 0 ]]; then
-        SUDO=()
-    elif command -v sudo >/dev/null 2>&1; then
-        SUDO=(sudo)
-    else
-        echo "error: --system requires root or sudo (polkit helper is installed by the admin)" >&2
-        exit 1
-    fi
-
-    if [[ "$UNINSTALL" -eq 1 ]]; then
-        "${SUDO[@]}" rm -f "$SYSTEM_HELPER"
-        "${SUDO[@]}" rmdir "$(dirname "$SYSTEM_HELPER")" 2>/dev/null || true
-        echo "==> removed Runa helper: $SYSTEM_HELPER"
-        exit 0
-    fi
-
-    SRC_HELPER="$ROOT/dist/runa-net-helper"
-    if [[ ! -x "$SRC_HELPER" ]]; then
-        echo "error: built helper not found: $SRC_HELPER" >&2
-        echo "       build it first: ./build.sh" >&2
-        exit 1
-    fi
-    echo "==> installing runa-net-helper to $SYSTEM_HELPER (root:root, mode 755, no setuid)"
-    "${SUDO[@]}" install -Dm755 "$SRC_HELPER" "$SYSTEM_HELPER"
-    "${SUDO[@]}" chown root:root "$SYSTEM_HELPER"
-    "${SUDO[@]}" chmod 0755 "$SYSTEM_HELPER"
-    echo "==> done: helper installed; GUI/CLI invoke it through pkexec"
-    exit 0
-fi
-
 if [[ "$PREFIX" == "$HOME/.local" && -n "${XDG_DATA_HOME:-}" ]]; then
     DATA_DIR="$XDG_DATA_HOME"
 else
@@ -95,11 +87,19 @@ ICON_DIR="$DATA_DIR/icons/hicolor/scalable/apps"
 DESKTOP_FILE="$APPS_DIR/runa.desktop"
 ICON_FILE="$ICON_DIR/runa.svg"
 
-GUI_BIN="$BIN_DIR/runa-gui"
 CLI_BIN="$BIN_DIR/runa"
+GUI_BIN="$BIN_DIR/runa-gui"
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
-    rm -f "$CLI_BIN" "$GUI_BIN" "$DESKTOP_FILE" "$ICON_FILE"
+    if prefix_needs_root; then
+        run_privileged rm -f "$CLI_BIN" "$GUI_BIN" "$DESKTOP_FILE" "$ICON_FILE"
+    else
+        rm -f "$CLI_BIN" "$GUI_BIN" "$DESKTOP_FILE" "$ICON_FILE"
+    fi
+    if [[ "$INSTALL_HELPER" -eq 1 && ( -e "$SYSTEM_HELPER" || -d "$(dirname "$SYSTEM_HELPER")" ) ]]; then
+        run_privileged rm -f "$SYSTEM_HELPER"
+        run_privileged rmdir "$(dirname "$SYSTEM_HELPER")" 2>/dev/null || true
+    fi
     command -v update-desktop-database >/dev/null 2>&1 \
         && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
     echo "==> removed Runa from $PREFIX"
@@ -108,35 +108,55 @@ fi
 
 SRC_CLI="$ROOT/dist/runa"
 SRC_GUI="$ROOT/dist/runa-gui"
+SRC_HELPER="$ROOT/dist/runa-net-helper"
 
 if [[ ! -x "$SRC_CLI" || ! -x "$SRC_GUI" ]]; then
     echo "error: built binaries not found in $ROOT/dist" >&2
     echo "       build them first: ./build.sh --gui" >&2
     exit 1
 fi
+if [[ "$INSTALL_HELPER" -eq 1 && ! -x "$SRC_HELPER" ]]; then
+    echo "error: built helper not found: $SRC_HELPER" >&2
+    echo "       build it first: ./build.sh" >&2
+    exit 1
+fi
 
 echo "==> installing binaries to $BIN_DIR"
-install -Dm755 "$SRC_CLI" "$CLI_BIN"
-install -Dm755 "$SRC_GUI" "$GUI_BIN"
+prefix_install 0755 "$SRC_CLI" "$CLI_BIN"
+prefix_install 0755 "$SRC_GUI" "$GUI_BIN"
+
+if [[ "$INSTALL_HELPER" -eq 1 ]]; then
+    echo "==> installing helper to $SYSTEM_HELPER (mode 755, no setuid)"
+    run_privileged install -Dm0755 "$SRC_HELPER" "$SYSTEM_HELPER"
+else
+    echo "==> skipping runa-net-helper (--no-helper)"
+fi
 
 if [[ -f "$ROOT/assets/runa.svg" ]]; then
-    install -Dm644 "$ROOT/assets/runa.svg" "$ICON_FILE"
+    prefix_install 0644 "$ROOT/assets/runa.svg" "$ICON_FILE"
 fi
 
 echo "==> installing desktop entry to $DESKTOP_FILE"
-mkdir -p "$APPS_DIR"
+if prefix_needs_root; then
+    run_privileged mkdir -p "$APPS_DIR"
+else
+    mkdir -p "$APPS_DIR"
+fi
 ESCAPED_GUI="${GUI_BIN//\\/\\\\}"
 ESCAPED_GUI="${ESCAPED_GUI//\"/\\\"}"
-cat > "$DESKTOP_FILE" <<EOF
-[Desktop Entry]
+DESKTOP_CONTENT="[Desktop Entry]
 Type=Application
 Name=Runa
 Comment=Offline Minecraft launcher
-Exec="$ESCAPED_GUI"
+Exec=\"$ESCAPED_GUI\"
 Icon=runa
 Terminal=false
-Categories=Game;
-EOF
+Categories=Game;"
+if prefix_needs_root; then
+    printf '%s\n' "$DESKTOP_CONTENT" | run_privileged tee "$DESKTOP_FILE" >/dev/null
+else
+    printf '%s\n' "$DESKTOP_CONTENT" > "$DESKTOP_FILE"
+fi
 
 command -v update-desktop-database >/dev/null 2>&1 \
     && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
@@ -144,6 +164,9 @@ command -v update-desktop-database >/dev/null 2>&1 \
 echo "==> done:"
 echo "    CLI:    $CLI_BIN"
 echo "    GUI:    $GUI_BIN"
+if [[ "$INSTALL_HELPER" -eq 1 ]]; then
+    echo "    helper: $SYSTEM_HELPER"
+fi
 echo "    launch: $DESKTOP_FILE"
 
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then

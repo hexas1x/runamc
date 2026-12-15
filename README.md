@@ -11,29 +11,29 @@ Runa запускает ванильный Minecraft и NeoForge без онла
 
 Сейчас работает CLI: ваниль, NeoForge, сборки, моды с Modrinth и сеть «Друзья» через ZeroTier. GUI на Qt 6 / QML лежит в `gui/`, но пока сырой. Fabric и Forge ещё не поддерживаются.
 
-ZeroTier не входит в Runa: установите `zerotier-one` отдельно. Для правил фаервола Runa ставит helper: `./build.sh && sudo ./install.sh --system` (`/usr/local/libexec/runa/runa-net-helper`, 755, без setuid). Изменения идут через `pkexec` после подтверждения и живут только в таблице nftables `inet runa_net`. Адреса серверов — в `<каталог данных>/servers.json`.
+ZeroTier не входит в Runa: установите `zerotier-one` отдельно. `runa-net-helper` ставится автоматически вместе с лаунчером в `/usr/local/libexec/runa/runa-net-helper` (755, без setuid); скрипт сам запросит пароль `sudo`, когда нужна запись в системные папки. Отказаться от helper можно флагом `--no-helper`. Изменения идут через `pkexec` после подтверждения и живут только в таблице nftables `inet runa_net`. Адреса серверов — в `<каталог данных>/servers.json`.
 
 ### Установка
 
-Готовый CLI-бинарник из последнего релиза:
+Готовые CLI и helper из последнего релиза:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh -s -- --system   # helper (нужен sudo/polkit)
 ```
 
-Версию и каталог можно задать: `--version v0.1.3`, `--prefix /usr/local`, удалить — `--uninstall`. `--system` ставит `runa-net-helper` в `/usr/local/libexec/runa` из того же релиза (ассет `runa-net-helper-x86_64-unknown-linux-gnu` или `runa-net-helper`).
+Скрипт ставит `runa` в `~/.local/bin`, а `runa-net-helper` — в `/usr/local/libexec/runa` (для системной папки сам запросит `sudo`). Версию и каталог можно задать: `--version v0.1.4`, `--prefix /usr/local`, удалить — `--uninstall`. Флаг `--no-helper` устанавливает только CLI без helper и без `sudo`.
 
 ### Сборка
 
 Нужен Rust stable.
 
 ```bash
-./build.sh          # release -> dist/runa
+./build.sh          # release -> dist/runa + dist/runa-net-helper
 ./build.sh --gui    # + GUI -> dist/runa-gui, нужен Qt 6
-./install.sh        # поставить runa и runa-gui в ~/.local
+./install.sh        # поставить runa, runa-gui в ~/.local + helper в /usr/local
+./install.sh --no-helper           # без runa-net-helper (без sudo)
+./install.sh --prefix /usr/local   # системная установка (sudo запросится сам)
 ./install.sh --uninstall
-sudo ./install.sh --system   # helper в /usr/local/libexec/runa
 ./test.sh           # fmt, clippy, тесты
 ```
 
@@ -71,29 +71,29 @@ Runa runs vanilla Minecraft and NeoForge offline. Enter a username and it downlo
 
 The CLI currently supports vanilla, NeoForge, per-build folders, Modrinth mods and ZeroTier "Friends" networking. The Qt 6 / QML GUI in `gui/` is an early work in progress. Fabric and Forge are not supported yet.
 
-ZeroTier is not bundled: install `zerotier-one` separately. The firewall helper is installed with `./build.sh && sudo ./install.sh --system` (`/usr/local/libexec/runa/runa-net-helper`, mode 755, no setuid). Changes run through `pkexec` after confirmation and stay in the dedicated `inet runa_net` nftables table. Saved server addresses live in `<data root>/servers.json`.
+ZeroTier is not bundled: install `zerotier-one` separately. `runa-net-helper` is installed automatically together with the launcher at `/usr/local/libexec/runa/runa-net-helper` (mode 755, no setuid); the script asks for the sudo password automatically when writing to system paths. Pass `--no-helper` to skip the helper. Changes run through `pkexec` after confirmation and stay in the dedicated `inet runa_net` nftables table. Saved server addresses live in `<data root>/servers.json`.
 
 ### Install
 
-Prebuilt CLI binary from the latest release:
+Prebuilt CLI and helper from the latest release:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh -s -- --system   # helper (needs sudo/polkit)
 ```
 
-Options: `--version v0.1.3`, `--prefix /usr/local`, `--uninstall`. `--system` installs `runa-net-helper` into `/usr/local/libexec/runa` from the same release (asset `runa-net-helper-x86_64-unknown-linux-gnu` or `runa-net-helper`).
+The script installs `runa` into `~/.local/bin` and `runa-net-helper` into `/usr/local/libexec/runa` (it asks for `sudo` automatically for system paths). Options: `--version v0.1.4`, `--prefix /usr/local`, `--uninstall`. `--no-helper` installs only the CLI without `sudo`.
 
 ### Build
 
 Requires Rust stable.
 
 ```bash
-./build.sh          # release -> dist/runa
+./build.sh          # release -> dist/runa + dist/runa-net-helper
 ./build.sh --gui    # + GUI -> dist/runa-gui, requires Qt 6
-./install.sh        # install runa and runa-gui into ~/.local
+./install.sh        # install runa + runa-gui into ~/.local and helper into /usr/local
+./install.sh --no-helper           # skip runa-net-helper (no sudo)
+./install.sh --prefix /usr/local   # system-wide install (asks for sudo automatically)
 ./install.sh --uninstall
-sudo ./install.sh --system   # helper into /usr/local/libexec/runa
 ./test.sh           # fmt, clippy, tests
 ```
 

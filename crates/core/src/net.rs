@@ -239,6 +239,23 @@ pub fn find_zerotier_cli() -> Option<PathBuf> {
     find_executable("zerotier-cli")
 }
 
+fn helper_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        if let Some(prefix) = bin_dir.parent() {
+            candidates.push(prefix.join("libexec/runa/runa-net-helper"));
+        }
+        candidates.push(bin_dir.join("runa-net-helper"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".local/libexec/runa/runa-net-helper"));
+    }
+    candidates.push(PathBuf::from(NET_HELPER_PATH));
+    candidates
+}
+
 pub fn find_net_helper() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("RUNA_NET_HELPER") {
         let path = PathBuf::from(path);
@@ -246,8 +263,9 @@ pub fn find_net_helper() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let installed = PathBuf::from(NET_HELPER_PATH);
-    is_executable(&installed).then_some(installed)
+    helper_candidates()
+        .into_iter()
+        .find(|candidate| is_executable(candidate))
 }
 
 /// 16 hex characters; normalised to lowercase.
@@ -603,9 +621,15 @@ pub fn fetch_helper_report() -> HelperReport {
     let Some(path) = find_net_helper() else {
         return HelperReport {
             installed: false,
-            path: Some(NET_HELPER_PATH.to_string()),
+            path: helper_candidates()
+                .first()
+                .map(|path| path.display().to_string())
+                .or_else(|| Some(NET_HELPER_PATH.to_string())),
             response: None,
-            error: Some("runa-net-helper не установлен (нужен ./install.sh --system)".to_string()),
+            error: Some(
+                "runa-net-helper не установлен — переустановите Runa (./install.sh или скрипт установки)"
+                    .to_string(),
+            ),
         };
     };
     match Command::new(&path).arg("status").output() {

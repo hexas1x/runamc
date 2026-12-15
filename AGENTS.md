@@ -44,9 +44,9 @@ runa/
 ├── rust-toolchain.toml     # stable + rustfmt + clippy
 ├── build.sh                # сборка → dist/runa + dist/runa-net-helper (+ --gui)
 ├── test.sh                 # fmt + clippy + tests
-├── install.sh              # установка dist/runa + dist/runa-gui → ~/.local; --system — helper
+├── install.sh              # установка runa/runa-gui → prefix, helper → /usr/local (sudo сам; --no-helper)
 ├── scripts/
-│   └── install.sh          # standalone-установка CLI/helper из GitHub release (curl | sh [--system])
+│   └── install.sh          # standalone-установка CLI + helper из release (curl | sh; --no-helper)
 ├── README.md               # публичный README (RU + EN, якоря #ru/#en)
 ├── AGENTS.md               # этот файл
 ├── LICENSE                 # полный текст GNU GPL v3
@@ -255,10 +255,10 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 ./test.sh                     # fmt + clippy + tests
 ./test.sh --fix               # автоисправления
 ./build.sh --gui              # + GUI → dist/runa-gui (Qt 6, cxx-qt)
-./install.sh                  # установить dist/runa + dist/runa-gui в ~/.local
-./install.sh --uninstall      # удалить установленные файлы
-./install.sh --system         # helper в /usr/local/libexec/runa (root:root, 755, без setuid)
-./install.sh --system --uninstall
+./install.sh                  # runa/runa-gui → ~/.local, helper → /usr/local (sudo сам)
+./install.sh --no-helper      # только runa/runa-gui, без helper и sudo
+./install.sh --prefix /usr/local  # системная установка (sudo запросится сам)
+./install.sh --uninstall      # удалить установленные файлы (включая helper)
 ./scripts/install.sh          # скачать CLI из GitHub release и поставить в ~/.local
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
 cargo run -p runa-cli -- info # запуск из исходников
@@ -420,16 +420,19 @@ cargo run -p runa-cli -- info # запуск из исходников
   маршруты, `allowDefault`/`allowGlobal`.
 - `crates/net-helper` — отдельный привилегированный бинарь
   `runa-net-helper`; фиксированные подкоманды, без произвольного shell.
-- Установка helper: `/usr/local/libexec/runa/runa-net-helper`, владелец root,
-  режим 755. Никакого setuid.
+- Установка helper: `/usr/local/libexec/runa/runa-net-helper`, режим 755, без
+  setuid. Ставится автоматически вместе с CLI/GUI; скрипт сам вызывает `sudo`
+  для системных путей. Единственный флаг — `--no-helper` (отказ от helper).
 - MVP-авторизация: `pkexec runa-net-helper ...` (это уже polkit). Позже —
   D-Bus-сервис с собственным polkit-action `io.github.hexas1x.runamc.network`.
 - `gui/src/backend.rs`/`worker.rs` — асинхронный статус, prepare/reset,
   QObject-свойства; `gui/qml/FriendsPage.qml` — вкладка «Друзья».
 - CLI: `runa net status|join|prepare|update-port|reset` для отладки; GUI не
   зависит от CLI-вывода и вызывает helper напрямую через `pkexec`.
-- `./install.sh --system` ставит helper; обычный `./install.sh` остаётся
-  пользовательским.
+- `./install.sh` и `scripts/install.sh` ставят helper вместе с лаунчером в
+  `/usr/local/libexec/runa` (sudo запрашивается автоматически); `--no-helper`
+  пропускает его. `find_net_helper` ищет `RUNA_NET_HELPER`, рядом с бинарём
+  (`<prefix>/libexec`), в `~/.local/libexec`, затем в `/usr/local/libexec`.
 
 ### Что проверять
 
@@ -506,8 +509,9 @@ cargo run -p runa-cli -- info # запуск из исходников
 
 1. [x] `runa-core::net` + read-only диагностика в GUI: статус, сети, IP,
    PRIVATE/PUBLIC, маршруты. Без root и без изменений.
-2. [x] `crates/net-helper` + `./install.sh --system`: `status`, `join`,
-   `prepare`, `update-port`, `reset`; `pkexec`; nftables; откат.
+2. [x] `crates/net-helper` + автоматическая установка с лаунчером (sudo
+   запрашивается сам, `--no-helper` для отказа): `status`, `join`, `prepare`,
+   `update-port`, `reset`; `pkexec`; nftables; откат.
    Состояние helper — `/var/lib/runa/net-state.json`.
 3. [x] GUI-вкладка «Друзья»: статус, приглашение, кнопки подготовки/сброса,
    сохранённые сервера, переход в «Локальная сеть и безопасность».

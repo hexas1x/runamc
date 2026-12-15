@@ -1386,7 +1386,7 @@ fn net_status_cmd(json: bool) -> Result<()> {
 
 fn invoke_net_helper(args: &[&str]) -> Result<net::HelperResponse> {
     let helper = net::find_net_helper().ok_or_else(|| {
-        anyhow::anyhow!("runa-net-helper не установлен; установите его: sudo ./install.sh --system")
+        anyhow::anyhow!("runa-net-helper не установлен — переустановите Runa (./install.sh или скрипт установки)")
     })?;
     let pkexec = net::find_executable("pkexec")
         .ok_or_else(|| anyhow::anyhow!("pkexec не найден (нужен polkit)"))?;
