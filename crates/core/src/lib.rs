@@ -4,9 +4,13 @@
 //! downloads, Java runtime management, command building and process launch.
 
 pub mod assets;
+pub mod auth;
+pub mod command;
 pub mod download;
 pub mod http;
 pub mod install;
+pub mod java;
+pub mod launch;
 pub mod meta;
 pub mod paths;
 

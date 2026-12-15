@@ -17,6 +17,13 @@ use crate::paths::RootPaths;
 /// Where vanilla libraries are served from.
 pub const LIBRARIES_BASE: &str = "https://libraries.minecraft.net";
 
+/// A native jar plus its extraction exclusions.
+#[derive(Debug, Clone)]
+pub struct NativeJar {
+    pub path: PathBuf,
+    pub exclude: Vec<String>,
+}
+
 /// Everything needed to install one version: parsed metadata, target paths,
 /// resolved classpath/natives and the concrete download list.
 pub struct InstallPlan {
@@ -27,7 +34,7 @@ pub struct InstallPlan {
     pub natives_dir: PathBuf,
     pub asset_index_path: PathBuf,
     pub classpath: Vec<PathBuf>,
-    pub natives: Vec<PathBuf>,
+    pub natives: Vec<NativeJar>,
     pub tasks: Vec<DownloadTask>,
     version_json_bytes: Vec<u8>,
     asset_index_bytes: Option<Vec<u8>>,
@@ -121,7 +128,14 @@ impl InstallPlan {
                     Some(native.size),
                     format!("{} (natives)", library.name),
                 ));
-                natives.push(dest);
+                natives.push(NativeJar {
+                    path: dest,
+                    exclude: library
+                        .extract
+                        .as_ref()
+                        .map(|extract| extract.exclude.clone())
+                        .unwrap_or_default(),
+                });
             }
         }
 

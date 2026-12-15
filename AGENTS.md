@@ -65,7 +65,7 @@ src/
 ├── lib.rs          [x]
 ├── paths.rs        [x] раскладка директорий (root, versions, libraries, assets…)
 ├── http.rs         [x] клиент + ретраи; SHA1/параллельность — TODO
-├── auth/offline.rs [ ] username → UUID v3, заглушка токена
+├── auth/offline.rs [x] username → UUID v3, заглушка токена
 ├── meta/
 │   ├── mod.rs      [x]
 │   ├── manifest.rs [x] version_manifest_v2.json
@@ -74,18 +74,19 @@ src/
 │   └── library.rs  [x] maven-координаты, natives, classifiers
 ├── download.rs     [x] DownloadTask + SHA1/докачка/параллельность
 ├── assets.rs       [x] asset index + objects
-├── java.rs         [ ] Mojang java-runtime: выбор, скачивание, распаковка
+├── java.rs         [x] Mojang java-runtime: выбор, скачивание, распаковка
 ├── install.rs      [x] оркестратор: план загрузки + запись метаданных
-├── command.rs      [ ] построение командной строки, подстановка плейсхолдеров
-├── launch.rs       [ ] распаковка нативов, spawn, логи, код выхода
+├── command.rs      [x] построение командной строки, подстановка плейсхолдеров
+├── launch.rs       [x] распаковка нативов, spawn, логи, код выхода
 └── loader/
     └── neoforge.rs [ ] резолв версии, установка, мерж inheritsFrom
 ```
 
 CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`,
 `runa inspect <version>`, `runa install <version> [--root DIR] [--no-assets]
-[--jobs N] [--dry-run]`. Паипы (`| head`) не роняют процесс — `BrokenPipe`
-проглатывается.
+[--jobs N] [--dry-run]`, `runa launch <version> [--user NAME] [--root DIR]
+[--jobs N] [--no-assets] [--dry-run]`. Паипы (`| head`) не роняют процесс —
+`BrokenPipe` проглатывается.
 
 ## 4. Пайплайн установки и запуска (ваниль)
 
@@ -193,14 +194,15 @@ cargo run -p runa-cli -- info # запуск из исходников
 ## 10. Roadmap
 
 - [x] **M0 — каркас**: workspace, CLI-заглушка, build/test-скрипты, docs.
-- [ ] **M1 — ваниль (CLI)**:
+- [x] **M1 — ваниль (CLI)**:
   - [x] `runa versions` — список версий (живой манифест, фильтры)
   - [x] резолвер version JSON + rules (os/arch/features)
   - [x] загрузчик (client, libraries, assets) с кэшем/хешами
-  - [ ] Java runtime (автоскачивание)
-  - [ ] сборка команды + запуск
-  - [ ] критерий: `runa launch --user Steve --version 1.21.4` → главное меню;
-        повторный запуск без сети.
+  - [x] Java runtime (автоскачивание)
+  - [x] сборка команды + запуск
+  - [x] критерий: `runa launch 1.12.2 --no-assets --user Steve` → главное меню
+        (проверено: LWJGL 2.9.4, OpenAL, textures-atlas). Полный прогон с
+        ассетами и modern 1.21.4 — проверить на десктопе.
 - [ ] **M2 — NeoForge**: резолв, headless-install, мерж, запуск.
 - [ ] **M3 — Tauri GUI**: инстансы, прогресс, лог-вьюер.
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.

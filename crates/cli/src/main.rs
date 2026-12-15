@@ -5,9 +5,14 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
+use reqwest::Client;
+use runa_core::auth::offline::OfflineAccount;
+use runa_core::command::{LaunchCommand, LaunchOptions};
 use runa_core::download::DownloadTask;
 use runa_core::http;
 use runa_core::install::InstallPlan;
+use runa_core::java::ensure_runtime;
+use runa_core::launch::{extract_natives, launch};
 use runa_core::meta::library::Library;
 use runa_core::meta::manifest::VersionManifest;
 use runa_core::meta::rules::{Env, Features};
@@ -60,6 +65,26 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Install (if needed) and launch a version offline
+    Launch {
+        /// Minecraft version id (e.g. 1.21.4)
+        version: String,
+        /// Offline username
+        #[arg(long, default_value = "Player")]
+        user: String,
+        /// Root directory for game data
+        #[arg(long, default_value = ".runa")]
+        root: PathBuf,
+        /// Number of parallel downloads
+        #[arg(long, default_value_t = 8)]
+        jobs: usize,
+        /// Skip asset downloads (metadata/libraries are still installed)
+        #[arg(long)]
+        no_assets: bool,
+        /// Print the Java command instead of launching
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[tokio::main]
@@ -81,6 +106,14 @@ async fn main() -> Result<()> {
             jobs,
             dry_run,
         } => run_install(version, root, no_assets, jobs, dry_run).await?,
+        Command::Launch {
+            version,
+            user,
+            root,
+            jobs,
+            no_assets,
+            dry_run,
+        } => run_launch(version, user, root, jobs, no_assets, dry_run).await?,
     }
 
     Ok(())
@@ -221,6 +254,88 @@ async fn run_install(
         return Ok(());
     }
 
+    install_with_progress(&client, &plan, jobs).await?;
+    println!("installed {} into {}", plan.version.id, root.display());
+    Ok(())
+}
+
+async fn run_launch(
+    version: String,
+    user: String,
+    root: PathBuf,
+    jobs: usize,
+    no_assets: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let client = http::client()?;
+    let paths = RootPaths::new(root);
+    let plan = InstallPlan::build(&client, &paths, &version, !no_assets).await?;
+    let java = ensure_runtime(&client, &paths, &plan.version, jobs).await?;
+
+    if dry_run {
+        let command = prepare_command(&plan, &paths, java, &user)?;
+        let lines = std::iter::once(command.program.display().to_string())
+            .chain(command.args.iter().cloned());
+        print_lines(lines)?;
+        return Ok(());
+    }
+
+    install_with_progress(&client, &plan, jobs).await?;
+
+    let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
+    tokio::fs::create_dir_all(&instance_dir).await?;
+    extract_natives(&plan.natives_dir, &plan.natives)?;
+
+    let command = prepare_command(&plan, &paths, java, &user)?;
+
+    println!(
+        "launching {} into {}",
+        plan.version.id,
+        instance_dir.display()
+    );
+    let log = paths.logs_dir().join(format!("{}.log", plan.version.id));
+    let code = launch(&command, &log).await?;
+    println!("Minecraft exited with code {code}");
+
+    Ok(())
+}
+
+fn prepare_command(
+    plan: &InstallPlan,
+    paths: &RootPaths,
+    java: PathBuf,
+    user: &str,
+) -> Result<LaunchCommand> {
+    let account = OfflineAccount::new(user);
+    let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
+    let assets_index = plan
+        .version
+        .asset_index
+        .as_ref()
+        .map(|index| index.id.clone())
+        .unwrap_or_else(|| "legacy".to_string());
+
+    let mut classpath = plan.classpath.clone();
+    classpath.push(plan.client_jar.clone());
+
+    let options = LaunchOptions {
+        java,
+        version: plan.version.clone(),
+        root: paths.clone(),
+        instance_dir,
+        username: account.username,
+        uuid: account.uuid,
+        access_token: account.access_token,
+        classpath,
+        natives_dir: plan.natives_dir.clone(),
+        assets_index,
+        features: Features::none(),
+    };
+
+    LaunchCommand::build(&options)
+}
+
+async fn install_with_progress(client: &Client, plan: &InstallPlan, jobs: usize) -> Result<()> {
     let bar = ProgressBar::new(plan.tasks.len() as u64);
     bar.set_style(ProgressStyle::with_template("{bar:40} {pos}/{len} {msg}")?);
     bar.set_message("downloading");
@@ -231,10 +346,8 @@ async fn run_install(
         move |_task: &DownloadTask| bar.inc(1)
     };
 
-    runa_core::install::install(&client, &plan, jobs, progress).await?;
+    runa_core::install::install(client, plan, jobs, progress).await?;
     bar.finish_and_clear();
-
-    println!("installed {} into {}", plan.version.id, root.display());
     Ok(())
 }
 

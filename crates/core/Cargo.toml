@@ -22,3 +22,6 @@ sha1.workspace = true
 hex.workspace = true
 futures.workspace = true
 tracing.workspace = true
+uuid.workspace = true
+md-5.workspace = true
+zip.workspace = true

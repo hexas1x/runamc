@@ -18,3 +18,4 @@ anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
 indicatif.workspace = true
+reqwest.workspace = true

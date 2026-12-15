@@ -22,7 +22,7 @@
 
 ### Статус
 
-Ранняя стадия: собран каркас проекта. Игровой логики пока нет.
+Ранняя стадия: работает ванильный запуск через CLI — скачивание версии, автоскачивание Java и запуск игры. GUI и загрузчики (NeoForge) — впереди.
 
 ### Сборка
 
@@ -37,8 +37,10 @@
 ### Запуск
 
 ```bash
-./dist/runa info            # информация о лаунчере
-cargo run -p runa-cli -- info   # из исходников
+./dist/runa info                         # информация о лаунчере
+./dist/runa versions                     # список релизов
+./dist/runa launch 1.21.4 --user Steve   # скачать и запустить
+cargo run -p runa-cli -- launch 1.21.4   # из исходников
 ```
 
 ### Проверки
@@ -72,7 +74,7 @@ Microsoft; файлы игры не распространяются.
 
 ### Status
 
-Early stage: project scaffold only. No game logic yet.
+Early stage: vanilla launch works through the CLI — version download, automatic Java setup and launching the game. GUI and mod loaders (NeoForge) are next.
 
 ### Build
 
@@ -87,8 +89,10 @@ Requires Rust (stable). Build and package with a single script:
 ### Run
 
 ```bash
-./dist/runa info                # launcher info
-cargo run -p runa-cli -- info   # from sources
+./dist/runa info                         # launcher info
+./dist/runa versions                     # list releases
+./dist/runa launch 1.21.4 --user Steve   # download and launch
+cargo run -p runa-cli -- launch 1.21.4   # from sources
 ```
 
 ### Checks
