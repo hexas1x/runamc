@@ -29,3 +29,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# Qt tooling
+.qmlls.ini
