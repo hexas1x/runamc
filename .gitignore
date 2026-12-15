@@ -1,0 +1,30 @@
+# --- Rust ---
+/target/
+**/*.rs.bk
+*.pdb
+
+# --- Build artifacts ---
+/dist/
+
+# --- Tauri / frontend (future) ---
+src-tauri/target/
+src-tauri/gen/
+node_modules/
+.tauri/
+
+# --- Runtime / local data ---
+/.runa/
+*.log
+logs/
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Editors ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

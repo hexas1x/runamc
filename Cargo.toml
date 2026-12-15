@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/runamc/runalauncher"
+authors = ["Runa contributors"]
+
+# Shared dependency versions. Crates opt in to what they actually use.
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
+sha1 = "0.10"
+md-5 = "0.10"
+uuid = { version = "1", features = ["v3"] }
+zip = "2"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+indicatif = "0.17"
+dirs = "6"
+walkdir = "2"
+futures = "0.3"
+
+# Cargo's own manifest lints: the shared dependency shelf is intentional and
+# grows per milestone, so unused entries there are not a problem.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

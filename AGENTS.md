@@ -1,0 +1,228 @@
+# AGENTS.md — внутренний план проекта Runa
+
+> Документ для агента. Люди его не читают. Держать в актуальном состоянии при
+> изменении структуры, модулей или команд.
+
+## 1. Суть проекта
+
+Runa — независимый **оффлайн-лаунчер Minecraft** без Microsoft-аккаунтов.
+Пользователь вводит имя → получает оффлайн-UUID → лаунчер качает версию с
+серверов Mojang и запускает игру.
+
+- Стек: **Rust** (workspace: `runa-core` + `runa-cli`), позже **Tauri** для GUI.
+- Стратегия: **сначала CLI-ядро**, GUI надевается сверху после отладки запуска.
+- Загрузчики: **NeoForge** (M1), Fabric/Forge — позже. Ваниль — база.
+- Платформа разработки: Arch Linux, x86_64, Rust 1.100, **Java не установлена**.
+
+### Не делать
+
+- Не писать онлайн-аутентификацию Microsoft (OAuth/XBL/XSTS) — только оффлайн.
+- Не коммитить и не распространять файлы игры (jar, ассеты, libraries).
+- Не бандлить Java в репозиторий.
+
+## 2. Жёсткие правила
+
+- Оффлайн-аккаунт: `UUID v3` из `"OfflinePlayer:<name>"`, токен — любая
+  непустая заглушка (`"0"`). Клиент токен не валидирует.
+- Все загрузки — с официальных хостов Mojang / NeoForge, с проверкой SHA1.
+- Java качается автоматически (на машине её нет) — из Mojang java-runtime.
+- `dist/` и `target/` — артефакты, в git не попадают.
+- Работать только внутри `/home/hexas1x/lichnoe/projects/runa`.
+- Лицензия: **GPL-3.0-or-later** (copyleft: закрытые форки запрещены). При любой
+  смене лицензии обновить `Cargo.toml`, `README.md`, `LICENSE` и этот раздел.
+
+## 3. Структура (file map)
+
+```
+runa/
+├── Cargo.toml              # workspace, общие версии зависимостей, release-профиль
+├── rust-toolchain.toml     # stable + rustfmt + clippy
+├── build.sh                # сборка → dist/runa
+├── test.sh                 # fmt + clippy + tests
+├── README.md               # публичный README (RU + EN, якоря #ru/#en)
+├── AGENTS.md               # этот файл
+├── LICENSE                 # полный текст GNU GPL v3
+├── .gitignore
+├── assets/                 # иконки, логотипы, скриншоты
+├── docs/                   # заметки, исследования, дизайн
+├── dist/                   # готовые бинарники (gitignored)
+├── target/                 # вывод cargo (gitignored, создаётся сборкой)
+├── crates/
+│   ├── core/               # runa-core: вся логика лаунчера
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       └── lib.rs      # пока только VERSION
+│   └── cli/                # runa-cli → бинарь `runa`
+│       ├── Cargo.toml
+│       └── src/main.rs     # clap-каркас, подкоманда info
+└── src-tauri/              # (позже) GUI на Tauri
+```
+
+### Будущие модули `runa-core`
+
+```
+src/
+├── lib.rs
+├── paths.rs        # раскладка директорий (root, versions, libraries, assets…)
+├── http.rs         # клиент, ретраи, SHA1, параллельная загрузка (semaphore)
+├── auth/offline.rs # username → UUID v3, заглушка токена
+├── meta/
+│   ├── manifest.rs # version_manifest_v2.json
+│   ├── version.rs  # version.json: libraries, arguments, assetIndex, javaVersion
+│   ├── rules.rs    # evaluation rules (os/arch/features)
+│   └── library.rs  # maven-координаты, natives, classifiers
+├── assets.rs       # asset index + objects
+├── java.rs         # Mojang java-runtime: выбор, скачивание, распаковка
+├── install.rs      # оркестратор: проверка/докачка всех файлов
+├── command.rs      # построение командной строки, подстановка плейсхолдеров
+├── launch.rs       # распаковка нативов, spawn, логи, код выхода
+└── loader/
+    └── neoforge.rs # резолв версии, установка, мерж inheritsFrom
+```
+
+## 4. Пайплайн установки и запуска (ваниль)
+
+1. **Аккаунт**: `name` → `uuid = UUID::new_v3(NAMESPACE_OID, "OfflinePlayer:<name>")`.
+2. **Манифест**: `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+   → найти `versions[].id == version`, взять `url`.
+3. **Версия**: скачать version JSON → `downloads.client`, `libraries`,
+   `assetIndex`, `logging.client.file`, `javaVersion`, `arguments`.
+4. **Библиотеки**: фильтр по `rules`, взять `downloads.artifact`; для нативов —
+   `downloads.classifiers[<os>-<arch>]`, распаковка в `natives/` с учётом
+   `extract.exclude`.
+5. **Ассеты**: скачать `assetIndex.url` → для каждого объекта
+   `https://resources.download.minecraft.net/<hash[0..2]>/<hash>`.
+6. **Java**: по `javaVersion.component` скачать из
+   `https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json`.
+7. **Команда**: JVM-аргументы из `arguments.jvm` (fallback:
+   `minecraftArguments`), подставить плейсхолдеры, classpath, `-Djava.library.path`,
+   main class, игровые аргументы.
+8. **Запуск**: `tokio::process::Command`, стримить stdout/stderr в лог-файл,
+   вернуть код выхода.
+
+### Ключевые URL
+
+- Манифест версий: `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+- Библиотеки: `https://libraries.minecraft.net/`
+- Ассеты: `https://resources.download.minecraft.net/`
+- Java runtime: `https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json`
+- NeoForge maven: `https://maven.neoforged.net/releases/net/neoforged/neoforge/`
+- NeoForge versions API: `https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge`
+
+### Плейсхолдеры (vanilla)
+
+`${auth_player_name}` `${auth_uuid}` `${auth_access_token}` `${user_type}`
+`${version_name}` `${version_type}` `${game_directory}` `${assets_root}`
+`${assets_index_name}` `${natives_directory}` `${classpath}`
+`${classpath_separator}` `${library_directory}` `${launcher_name}`
+`${launcher_version}` `${resolution_width}` `${resolution_height}`
+
+NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; современные
+версии используются через module path (`-p` / `--module-path`), а не `-cp`.
+
+## 5. Оффлайн-аккаунт
+
+- UUID: MD5 от `"OfflinePlayer:" + name`, формат v3 (RFC 4122).
+- Токен: `"0"` (клиент не проверяет; сервер — только в online-mode).
+- Скины: с фиктивным токеном sessionserver отвечает 401 → дефолтный скин.
+  Кастомные скины оффлайн — только через `authlib-injector` + свой Yggdrasil
+  (не в MVP).
+- Скорость/поведение не зависят от сети после скачивания файлов.
+
+## 6. Java
+
+На машине Java отсутствует, поэтому автоскачивание обязательно.
+
+- Брать `version.json.javaVersion.component` напрямую (`jre-legacy`,
+  `java-runtime-alpha/beta/gamma/delta`).
+- Fallback по `majorVersion`: 8 → `jre-legacy`, 16 → `java-runtime-alpha`,
+  17 → `java-runtime-gamma`, 21 → `java-runtime-delta`.
+- Платформенный ключ в `all.json`: `linux`, `linux-i386`, `windows-x64`,
+  `windows-x86`, `mac-os`, `mac-os-arm64`.
+- Скачивать только `type == "file"`, `chmod +x` для `executable`.
+- Кэш: `<root>/runtime/<component>/<platform>/`.
+
+## 7. NeoForge
+
+1. **Резолв**: список версий из maven API, фильтр по префиксу MC
+   (`1.21.4` → `21.4.x`). Пользователь может задать версию явно.
+2. **Скачать**: ваниль + installer
+   `.../neoforge/<v>/neoforge-<v>-installer.jar`.
+3. **Установка (MVP)**: headless
+   `java -jar <installer> --installClient <root>`.
+4. **Парсинг**: результат в `versions/<id>/<id>.json`; `inheritsFrom` указывает
+   на ваниль.
+5. **Мерж**: сначала родитель, затем оверлей дочернего — библиотеки
+   конкатенируются, `mainClass` переопределяется, `arguments` складываются.
+6. **Запуск**: builder пробрасывает аргументы из JSON как есть (не хардкодить
+   `-cp`), поддерживает `${library_directory}`, `${classpath_separator}`.
+7. **Позже**: нативные processors вместо shell-out (полный контроль, оффлайн).
+
+## 8. Конвенции
+
+- Ошибки: `thiserror` в `runa-core`, `anyhow` в CLI. Никаких `unwrap()` в
+  продакшн-пути (только в тестах и там, где инвариант доказан).
+- Асинхронность: `tokio`. Загрузки — параллельно с лимитом через `Semaphore`,
+  ретраи с backoff, проверка SHA1 после записи (пишем в `.tmp`, потом rename).
+- Логи: `tracing` + `tracing_subscriber` (env-filter, `RUST_LOG`).
+- Пути: только через `paths.rs`, без хардкодов; поддержка пробелов/кириллицы.
+- Форматирование: `rustfmt`, линт: `clippy -D warnings` — гонять через `./test.sh`.
+- Тесты: unit на `rules`, `inheritsFrom`-мерж, UUID, разбор version JSON;
+  сетевые тесты — `#[ignore]`.
+- Коммиты: мелкие, осмысленные (`core: add manifest parser` и т.п.).
+
+## 9. Команды
+
+```bash
+./build.sh                    # release → dist/runa
+./build.sh --debug            # debug
+./build.sh --clean            # cargo clean + build
+./build.sh --target <triple>  # кросс-сборка
+./test.sh                     # fmt + clippy + tests
+./test.sh --fix               # автоисправления
+cargo run -p runa-cli -- info # запуск из исходников
+```
+
+## 10. Roadmap
+
+- [x] **M0 — каркас**: workspace, CLI-заглушка, build/test-скрипты, docs.
+- [ ] **M1 — ваниль (CLI)**:
+  - [ ] `mlx`/`runa versions` — список версий
+  - [ ] резолвер version JSON + rules
+  - [ ] загрузчик (client, libraries, assets) с кэшем/хешами
+  - [ ] Java runtime (автоскачивание)
+  - [ ] сборка команды + запуск
+  - [ ] критерий: `runa launch --user Steve --version 1.21.4` → главное меню;
+        повторный запуск без сети.
+- [ ] **M2 — NeoForge**: резолв, headless-install, мерж, запуск.
+- [ ] **M3 — Tauri GUI**: инстансы, прогресс, лог-вьюер.
+- [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
+
+## 11. Ловушки (чеклист)
+
+- `rules`: `os.name` = `windows|osx|linux`, `os.arch`, `os.version` — **regex**,
+  `features` (в MVP все false, кроме, возможно, custom resolution).
+- Нативы: не все библиотеки с `natives`; распаковывать только нужный
+  classifier, чистить старую папку перед распаковкой.
+- Legacy assets (pre-1.7.2, `virtual`/`map_to_resources`) — вне MVP.
+- Java: версия обязательна по `javaVersion`, иначе краш на старте.
+- Classpath: порядок важен; для NeoForge — module path.
+- Пути с пробелами/кириллицей; Windows-разделители закладывать сразу.
+- Докачка: проверять SHA1, не доверять размеру файла.
+
+## 12. Окружение
+
+- OS: Arch Linux, x86_64.
+- Rust: 1.100.1, cargo 1.100.1.
+- Java: **не установлена** (нет `java`, нет `/usr/lib/jvm`, нет `JAVA_HOME`).
+- sudo недоступен → зависимости только локально/в проекте.
+- `dist/`, `target/` — не трогать вручную, только через скрипты/cargo.
+
+## 13. Правила для агента
+
+1. Перед крупными изменениями сверяться с этим файлом и обновлять его.
+2. Не добавлять файлы «просто так»; каждая папка/модуль — по делу.
+3. Любой новый модуль — регистрировать в file map (раздел 3) и roadmap.
+4. Не менять лицензию, имя проекта (`Runa`) и GitHub-пути без запроса.
+5. Сетевые интеграционные тесты держать `#[ignore]`.
+6. После изменений — `./test.sh` и, если затронута сборка, `./build.sh`.
