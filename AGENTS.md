@@ -58,27 +58,31 @@ runa/
 └── src-tauri/              # (позже) GUI на Tauri
 ```
 
-### Будущие модули `runa-core`
+### Модули `runa-core` (по мере M1)
 
 ```
 src/
-├── lib.rs
-├── paths.rs        # раскладка директорий (root, versions, libraries, assets…)
-├── http.rs         # клиент, ретраи, SHA1, параллельная загрузка (semaphore)
-├── auth/offline.rs # username → UUID v3, заглушка токена
+├── lib.rs          [x]
+├── paths.rs        [x] раскладка директорий (root, versions, libraries, assets…)
+├── http.rs         [x] клиент + ретраи; SHA1/параллельность — TODO
+├── auth/offline.rs [ ] username → UUID v3, заглушка токена
 ├── meta/
-│   ├── manifest.rs # version_manifest_v2.json
-│   ├── version.rs  # version.json: libraries, arguments, assetIndex, javaVersion
-│   ├── rules.rs    # evaluation rules (os/arch/features)
-│   └── library.rs  # maven-координаты, natives, classifiers
-├── assets.rs       # asset index + objects
-├── java.rs         # Mojang java-runtime: выбор, скачивание, распаковка
-├── install.rs      # оркестратор: проверка/докачка всех файлов
-├── command.rs      # построение командной строки, подстановка плейсхолдеров
-├── launch.rs       # распаковка нативов, spawn, логи, код выхода
+│   ├── mod.rs      [x]
+│   ├── manifest.rs [x] version_manifest_v2.json
+│   ├── version.rs  [ ] version.json: libraries, arguments, assetIndex, javaVersion
+│   ├── rules.rs    [ ] evaluation rules (os/arch/features)
+│   └── library.rs  [ ] maven-координаты, natives, classifiers
+├── assets.rs       [ ] asset index + objects
+├── java.rs         [ ] Mojang java-runtime: выбор, скачивание, распаковка
+├── install.rs      [ ] оркестратор: проверка/докачка всех файлов
+├── command.rs      [ ] построение командной строки, подстановка плейсхолдеров
+├── launch.rs       [ ] распаковка нативов, spawn, логи, код выхода
 └── loader/
-    └── neoforge.rs # резолв версии, установка, мерж inheritsFrom
+    └── neoforge.rs [ ] резолв версии, установка, мерж inheritsFrom
 ```
+
+CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`. Паипы
+(`| head`) не роняют процесс — `BrokenPipe` проглатывается.
 
 ## 4. Пайплайн установки и запуска (ваниль)
 
@@ -187,7 +191,7 @@ cargo run -p runa-cli -- info # запуск из исходников
 
 - [x] **M0 — каркас**: workspace, CLI-заглушка, build/test-скрипты, docs.
 - [ ] **M1 — ваниль (CLI)**:
-  - [ ] `mlx`/`runa versions` — список версий
+  - [x] `runa versions` — список версий (живой манифест, фильтры)
   - [ ] резолвер version JSON + rules
   - [ ] загрузчик (client, libraries, assets) с кэшем/хешами
   - [ ] Java runtime (автоскачивание)
