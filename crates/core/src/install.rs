@@ -41,7 +41,7 @@ pub struct InstallPlan {
 }
 
 impl InstallPlan {
-    /// Resolve a version for the current platform and collect all downloads.
+    /// Resolve a version by id from the official manifest.
     pub async fn build(
         client: &Client,
         root: &RootPaths,
@@ -52,11 +52,19 @@ impl InstallPlan {
         let entry = manifest
             .find(version_id)
             .ok_or_else(|| anyhow!("version '{version_id}' not found in manifest"))?;
+        let bytes = http::get_bytes(client, &entry.url).await?;
+        let version: VersionJson = serde_json::from_slice(&bytes).context("parse version JSON")?;
+        Self::from_version(client, root, version, bytes, with_assets).await
+    }
 
-        let version_bytes = http::get_bytes(client, &entry.url).await?;
-        let version: VersionJson =
-            serde_json::from_slice(&version_bytes).context("parse version JSON")?;
-
+    /// Build a plan from already-loaded metadata (vanilla or a merged loader).
+    pub async fn from_version(
+        client: &Client,
+        root: &RootPaths,
+        version: VersionJson,
+        version_bytes: Vec<u8>,
+        with_assets: bool,
+    ) -> Result<Self> {
         let env = Env::current();
         let features = Features::none();
 

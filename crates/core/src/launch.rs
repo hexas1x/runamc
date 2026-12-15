@@ -116,14 +116,15 @@ where
 
 /// Warn when the version bundles the legacy narrator native but the system
 /// lacks `flite` — without it the in-game narrator is completely silent.
-pub fn warn_if_narrator_unavailable(natives: &[NativeJar]) {
+pub fn warn_if_narrator_unavailable(version: &crate::meta::version::VersionJson) {
     if !cfg!(target_os = "linux") {
         return;
     }
 
-    let uses_narrator = natives
+    let uses_narrator = version
+        .libraries
         .iter()
-        .any(|native| native.path.to_string_lossy().contains("text2speech"));
+        .any(|library| library.name.contains("text2speech"));
     if !uses_narrator || flite_available() {
         return;
     }

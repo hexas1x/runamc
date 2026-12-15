@@ -11,6 +11,7 @@ pub mod http;
 pub mod install;
 pub mod java;
 pub mod launch;
+pub mod loader;
 pub mod meta;
 pub mod paths;
 

@@ -13,6 +13,7 @@ use runa_core::http;
 use runa_core::install::InstallPlan;
 use runa_core::java::ensure_runtime;
 use runa_core::launch::{extract_natives, launch, warn_if_narrator_unavailable};
+use runa_core::loader::neoforge;
 use runa_core::meta::library::Library;
 use runa_core::meta::manifest::VersionManifest;
 use runa_core::meta::rules::{Env, Features};
@@ -85,6 +86,29 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Install and launch NeoForge for a Minecraft version
+    Neoforge {
+        /// Minecraft version id (e.g. 1.21.4)
+        mc: String,
+        /// NeoForge loader version (auto-detected if omitted)
+        #[arg(long)]
+        loader: Option<String>,
+        /// Offline username
+        #[arg(long, default_value = "Player")]
+        user: String,
+        /// Root directory for game data
+        #[arg(long, default_value = ".runa")]
+        root: PathBuf,
+        /// Number of parallel downloads
+        #[arg(long, default_value_t = 8)]
+        jobs: usize,
+        /// Skip asset downloads
+        #[arg(long)]
+        no_assets: bool,
+        /// Print the Java command instead of launching
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[tokio::main]
@@ -114,6 +138,15 @@ async fn main() -> Result<()> {
             no_assets,
             dry_run,
         } => run_launch(version, user, root, jobs, no_assets, dry_run).await?,
+        Command::Neoforge {
+            mc,
+            loader,
+            user,
+            root,
+            jobs,
+            no_assets,
+            dry_run,
+        } => run_neoforge(mc, loader, user, root, jobs, no_assets, dry_run).await?,
     }
 
     Ok(())
@@ -271,9 +304,10 @@ async fn run_launch(
     let paths = RootPaths::new(root);
     let plan = InstallPlan::build(&client, &paths, &version, !no_assets).await?;
     let java = ensure_runtime(&client, &paths, &plan.version, jobs).await?;
+    let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
 
     if dry_run {
-        let command = prepare_command(&plan, &paths, java, &user)?;
+        let command = prepare_command(&plan, &paths, java, &user, instance_dir.clone())?;
         let lines = std::iter::once(command.program.display().to_string())
             .chain(command.args.iter().cloned());
         print_lines(lines)?;
@@ -282,12 +316,11 @@ async fn run_launch(
 
     install_with_progress(&client, &plan, jobs).await?;
 
-    let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
     tokio::fs::create_dir_all(&instance_dir).await?;
     extract_natives(&plan.natives_dir, &plan.natives)?;
-    warn_if_narrator_unavailable(&plan.natives);
+    warn_if_narrator_unavailable(&plan.version);
 
-    let command = prepare_command(&plan, &paths, java, &user)?;
+    let command = prepare_command(&plan, &paths, java, &user, instance_dir.clone())?;
 
     println!(
         "launching {} into {}",
@@ -306,9 +339,9 @@ fn prepare_command(
     paths: &RootPaths,
     java: PathBuf,
     user: &str,
+    instance_dir: PathBuf,
 ) -> Result<LaunchCommand> {
     let account = OfflineAccount::new(user);
-    let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
     let assets_index = plan
         .version
         .asset_index
@@ -334,6 +367,52 @@ fn prepare_command(
     };
 
     LaunchCommand::build(&options)
+}
+
+async fn run_neoforge(
+    mc: String,
+    loader: Option<String>,
+    user: String,
+    root: PathBuf,
+    jobs: usize,
+    no_assets: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let client = http::client()?;
+    let paths = RootPaths::new(root);
+
+    let (loader, version_id) =
+        neoforge::install_stack(&client, &paths, &mc, loader.as_deref(), !no_assets, jobs).await?;
+    println!("installed NeoForge {loader} as {version_id}");
+
+    let plan = neoforge::plan(&client, &paths, &version_id, !no_assets).await?;
+    install_with_progress(&client, &plan, jobs).await?;
+
+    let java = ensure_runtime(&client, &paths, &plan.version, jobs).await?;
+    let instance_dir = paths.instance_dir(&format!("neoforge-{mc}"));
+
+    if dry_run {
+        let command = prepare_command(&plan, &paths, java, &user, instance_dir.clone())?;
+        let lines = std::iter::once(command.program.display().to_string())
+            .chain(command.args.iter().cloned());
+        print_lines(lines)?;
+        return Ok(());
+    }
+
+    tokio::fs::create_dir_all(&instance_dir).await?;
+    extract_natives(&plan.natives_dir, &plan.natives)?;
+    warn_if_narrator_unavailable(&plan.version);
+
+    let command = prepare_command(&plan, &paths, java, &user, instance_dir.clone())?;
+    println!(
+        "launching NeoForge {loader} into {}",
+        instance_dir.display()
+    );
+    let log = paths.logs_dir().join(format!("{version_id}.log"));
+    let code = launch(&command, &log).await?;
+    println!("Minecraft exited with code {code}");
+
+    Ok(())
 }
 
 async fn install_with_progress(client: &Client, plan: &InstallPlan, jobs: usize) -> Result<()> {

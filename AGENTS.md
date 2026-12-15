@@ -79,14 +79,15 @@ src/
 ├── command.rs      [x] построение командной строки, подстановка плейсхолдеров
 ├── launch.rs       [x] распаковка нативов, spawn, логи, код выхода
 └── loader/
-    └── neoforge.rs [ ] резолв версии, установка, мерж inheritsFrom
+    └── neoforge.rs [x] резолв версии, установка, мерж inheritsFrom
 ```
 
 CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`,
 `runa inspect <version>`, `runa install <version> [--root DIR] [--no-assets]
 [--jobs N] [--dry-run]`, `runa launch <version> [--user NAME] [--root DIR]
-[--jobs N] [--no-assets] [--dry-run]`. Паипы (`| head`) не роняют процесс —
-`BrokenPipe` проглатывается.
+[--jobs N] [--no-assets] [--dry-run]`, `runa neoforge <mc> [--loader V]
+[--user NAME] [--root DIR] [--jobs N] [--no-assets] [--dry-run]`. Паипы
+(`| head`) не роняют процесс — `BrokenPipe` проглатывается.
 
 ## 4. Пайплайн установки и запуска (ваниль)
 
@@ -166,6 +167,13 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
    `-cp`), поддерживает `${library_directory}`, `${classpath_separator}`.
 7. **Позже**: нативные processors вместо shell-out (полный контроль, оффлайн).
 
+Реализовано в `loader/neoforge.rs`: `list_versions`, `resolve_loader`,
+`merge`, `install_stack`, `plan`. Готчи:
+- Установщику нужен `launcher_profiles.json` в корне — создаём минимальный.
+- Версия после установки: `neoforge-<loader>`, `inheritsFrom` → ваниль.
+- Установщик запускается из `installers/` (лог не пачкает cwd).
+- `maven.neoforged.net` иногда рвёт TLS-хендшейк — повтор помогает.
+
 ## 8. Конвенции
 
 - Ошибки: `thiserror` в `runa-core`, `anyhow` в CLI. Никаких `unwrap()` в
@@ -203,7 +211,9 @@ cargo run -p runa-cli -- info # запуск из исходников
   - [x] критерий: `runa launch 1.12.2 --no-assets --user Steve` → главное меню
         (проверено: LWJGL 2.9.4, OpenAL, textures-atlas). Полный прогон с
         ассетами и modern 1.21.4 — проверить на десктопе.
-- [ ] **M2 — NeoForge**: резолв, headless-install, мерж, запуск.
+- [x] **M2 — NeoForge**: резолв, headless-install, мерж `inheritsFrom` с дедупом
+      по `group:artifact[:classifier]` (loader важнее), запуск `neoforgeclient`.
+      Проверено на 1.21.4 / NeoForge 21.4.161 (дошло до `Setting user`).
 - [ ] **M3 — Tauri GUI**: инстансы, прогресс, лог-вьюер.
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
 

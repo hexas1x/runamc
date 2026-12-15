@@ -22,7 +22,7 @@
 
 ### Статус
 
-Ранняя стадия: работает ванильный запуск через CLI — скачивание версии, автоскачивание Java и запуск игры. GUI и загрузчики (NeoForge) — впереди.
+Ранняя стадия: CLI запускает ваниль и NeoForge — скачивание версии, автоскачивание Java, установка загрузчика и запуск игры. GUI и Fabric/Forge — впереди.
 
 ### Сборка
 
@@ -40,6 +40,7 @@
 ./dist/runa info                         # информация о лаунчере
 ./dist/runa versions                     # список релизов
 ./dist/runa launch 1.21.4 --user Steve   # скачать и запустить
+./dist/runa neoforge 1.21.4 --user Steve # NeoForge
 cargo run -p runa-cli -- launch 1.21.4   # из исходников
 ```
 
@@ -74,7 +75,7 @@ Microsoft; файлы игры не распространяются.
 
 ### Status
 
-Early stage: vanilla launch works through the CLI — version download, automatic Java setup and launching the game. GUI and mod loaders (NeoForge) are next.
+Early stage: the CLI launches vanilla and NeoForge — version download, automatic Java setup, loader install and launching the game. GUI and Fabric/Forge are next.
 
 ### Build
 
@@ -92,6 +93,7 @@ Requires Rust (stable). Build and package with a single script:
 ./dist/runa info                         # launcher info
 ./dist/runa versions                     # list releases
 ./dist/runa launch 1.21.4 --user Steve   # download and launch
+./dist/runa neoforge 1.21.4 --user Steve # NeoForge
 cargo run -p runa-cli -- launch 1.21.4   # from sources
 ```
 
