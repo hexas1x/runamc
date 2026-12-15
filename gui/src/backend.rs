@@ -1,20 +1,20 @@
-//! QObject facade exposed to QML. All work is delegated to [`crate::worker`];
-//! this file only translates events into QML-friendly properties.
+//! QObject facade exposed to QML: builds, shared config, mods and launch glue.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
+use runa_core::config::Config;
+use runa_core::instance::{Instance, Loader};
+use runa_core::launcher::{LaunchSettings, VersionInfo};
+use runa_core::mods;
+use runa_core::paths::{self, RootPaths};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use runa_core::launcher::{LaunchSettings, Launcher};
-
-use crate::config::GuiConfig;
-use crate::worker::{self, Event, Loader, Row};
+use crate::worker::{self, Event, RunRequest};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -27,25 +27,27 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, root_path, cxx_name = "rootPath")]
+        #[qproperty(QString, config_path, cxx_name = "configPath")]
         #[qproperty(QString, user_name, cxx_name = "userName")]
         #[qproperty(QString, status)]
         #[qproperty(QString, progress_label, cxx_name = "progressLabel")]
         #[qproperty(QString, log_text, cxx_name = "logText")]
         #[qproperty(QString, versions_json, cxx_name = "versionsJson")]
-        #[qproperty(QString, selected_id, cxx_name = "selectedId")]
-        #[qproperty(QString, selected_kind, cxx_name = "selectedKind")]
-        #[qproperty(i32, version_count, cxx_name = "versionCount")]
+        #[qproperty(QString, instances_json, cxx_name = "instancesJson")]
+        #[qproperty(QString, mods_json, cxx_name = "modsJson")]
+        #[qproperty(QString, mod_results_json, cxx_name = "modResultsJson")]
+        #[qproperty(QString, selected_instance, cxx_name = "selectedInstance")]
+        #[qproperty(QString, selected_version, cxx_name = "selectedVersion")]
+        #[qproperty(QString, selected_loader, cxx_name = "selectedLoader")]
+        #[qproperty(QString, selected_instance_path, cxx_name = "selectedInstancePath")]
         #[qproperty(i32, memory_mb, cxx_name = "memoryMb")]
         #[qproperty(i32, res_width, cxx_name = "resWidth")]
         #[qproperty(i32, res_height, cxx_name = "resHeight")]
-        #[qproperty(QString, loader)]
-        #[qproperty(QString, instance_path, cxx_name = "instancePath")]
         #[qproperty(f64, progress)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, playing)]
         #[qproperty(bool, snapshots)]
         #[qproperty(bool, with_assets, cxx_name = "withAssets")]
-        #[qproperty(bool, selected_installed, cxx_name = "selectedInstalled")]
         type Backend = super::BackendRust;
 
         #[qinvokable]
@@ -55,7 +57,22 @@ pub mod qobject {
         fn poll(self: Pin<&mut Self>);
 
         #[qinvokable]
-        fn select(self: Pin<&mut Self>, id: &QString, kind: &QString, installed: bool);
+        #[cxx_name = "selectInstance"]
+        fn select_instance(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "createInstance"]
+        fn create_instance(
+            self: Pin<&mut Self>,
+            name: &QString,
+            version: &QString,
+            loader: &QString,
+            loader_version: &QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "removeInstance"]
+        fn remove_instance(self: Pin<&mut Self>, name: &QString);
 
         #[qinvokable]
         #[cxx_name = "installSelected"]
@@ -66,12 +83,24 @@ pub mod qobject {
         fn play_selected(self: Pin<&mut Self>);
 
         #[qinvokable]
-        #[cxx_name = "toggleAssets"]
-        fn apply_assets(self: Pin<&mut Self>, on: bool);
+        #[cxx_name = "searchMods"]
+        fn search_mods(self: Pin<&mut Self>, query: &QString);
 
         #[qinvokable]
-        #[cxx_name = "toggleSnapshots"]
-        fn apply_snapshots(self: Pin<&mut Self>, on: bool);
+        #[cxx_name = "installMods"]
+        fn install_mods(self: Pin<&mut Self>, slugs_json: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "refreshMods"]
+        fn refresh_mods(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "openModsDir"]
+        fn open_mods_dir(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "removeMod"]
+        fn remove_mod(self: Pin<&mut Self>, file: &QString);
 
         #[qinvokable]
         #[cxx_name = "applyMemory"]
@@ -82,8 +111,12 @@ pub mod qobject {
         fn apply_resolution(self: Pin<&mut Self>, width: i32, height: i32);
 
         #[qinvokable]
-        #[cxx_name = "toggleLoader"]
-        fn apply_loader(self: Pin<&mut Self>, neoforge: bool);
+        #[cxx_name = "applyAssets"]
+        fn apply_assets(self: Pin<&mut Self>, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "applySnapshots"]
+        fn apply_snapshots(self: Pin<&mut Self>, on: bool);
 
         #[qinvokable]
         #[cxx_name = "setUser"]
@@ -98,73 +131,98 @@ pub mod qobject {
 pub struct BackendRust {
     // QML-facing properties (storage lives here, cxx-qt exposes the setters).
     root_path: QString,
+    config_path: QString,
     user_name: QString,
     status: QString,
     progress_label: QString,
     log_text: QString,
     versions_json: QString,
-    selected_id: QString,
-    selected_kind: QString,
-    version_count: i32,
+    instances_json: QString,
+    mods_json: QString,
+    mod_results_json: QString,
+    selected_instance: QString,
+    selected_version: QString,
+    selected_loader: QString,
+    selected_instance_path: QString,
     memory_mb: i32,
     res_width: i32,
     res_height: i32,
-    loader: QString,
-    instance_path: QString,
     progress: f64,
     busy: bool,
     playing: bool,
     snapshots: bool,
     with_assets: bool,
-    selected_installed: bool,
 
     root: PathBuf,
-    user: String,
-    launcher: Arc<Launcher>,
     rt: Runtime,
     tx: UnboundedSender<Event>,
     rx: UnboundedReceiver<Event>,
-    rows: Vec<Row>,
+    rows: Vec<VersionInfo>,
+    instances: Vec<Instance>,
+    selected_build: Option<Instance>,
     log_path: Option<PathBuf>,
     log_offset: u64,
-    selected: Option<(String, String)>,
     autostart: Option<String>,
-    config: GuiConfig,
+    config: Config,
 }
 
-fn default_root() -> PathBuf {
-    if let Some(root) = std::env::var_os("RUNA_ROOT") {
-        return PathBuf::from(root);
-    }
-    let home = std::env::var_os("HOME").unwrap_or_else(|| ".".into());
-    PathBuf::from(home).join(".local/share/runa")
+fn instances_json(instances: &[Instance], root: &RootPaths) -> String {
+    let rows: Vec<serde_json::Value> = instances
+        .iter()
+        .map(|build| {
+            serde_json::json!({
+                "name": build.name,
+                "version": build.version,
+                "loader": build.loader.as_str(),
+                "loaderVersion": build.loader_version,
+                "resolvedVersion": build.resolved_version(),
+                "path": build.dir(root).display().to_string(),
+                "mods": build.mods_dir(root).display().to_string(),
+            })
+        })
+        .collect();
+    serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn mods_json(root: &RootPaths, build: Option<&Instance>) -> String {
+    let mods = build
+        .and_then(|build| mods::list(root, build).ok())
+        .unwrap_or_default();
+    serde_json::to_string(&mods).unwrap_or_else(|_| "[]".to_string())
 }
 
 impl Default for BackendRust {
     fn default() -> Self {
-        let config = GuiConfig::load();
-        let root = config
-            .root
-            .as_ref()
+        let config = Config::load();
+        let root = std::env::var_os("RUNA_ROOT")
             .map(PathBuf::from)
-            .unwrap_or_else(default_root);
-        let initial_user = std::env::var("RUNA_USER")
-            .ok()
-            .or_else(|| config.user.clone())
-            .unwrap_or_else(|| "Steve".to_string());
-        let memory_mb = config.memory_mb.unwrap_or(4096).min(65536) as i32;
-        let res_width = config.width.unwrap_or(854).min(16384) as i32;
-        let res_height = config.height.unwrap_or(480).min(16384) as i32;
-        let loader = config
-            .loader
-            .clone()
-            .filter(|loader| loader == "neoforge")
-            .unwrap_or_else(|| "vanilla".to_string());
-        let jobs = 8;
-        let launcher = Arc::new(
-            Launcher::new(root.clone(), jobs).expect("create launcher (HTTP client)"),
-        );
-        let _ = jobs;
+            .unwrap_or_else(|| config.data_root());
+        let initial_user = std::env::var("RUNA_USER").unwrap_or_else(|_| config.user.clone());
+        let memory_mb = config.memory_mb.min(65536) as i32;
+        let res_width = config.width.clamp(320, 16384) as i32;
+        let res_height = config.height.clamp(240, 16384) as i32;
+        let with_assets = config.with_assets && std::env::var_os("RUNA_NO_ASSETS").is_none();
+        let root_paths = RootPaths::new(root.clone());
+        let instances = Instance::list(&root_paths).unwrap_or_default();
+        let selected = instances.first().cloned();
+        let mods = mods_json(&root_paths, selected.as_ref());
+        let (sel_name, sel_version, sel_loader, sel_path) = match &selected {
+            Some(build) => (
+                build.name.clone(),
+                build.version.clone(),
+                build.loader.as_str().to_string(),
+                build.dir(&root_paths).display().to_string(),
+            ),
+            None => (String::new(), String::new(), String::new(), String::new()),
+        };
+        let instances_json = instances_json(&instances, &root_paths);
+        let config_path = paths::config_file().display().to_string();
+        let status = if instances.is_empty() {
+            "Создайте первую сборку"
+        } else {
+            "Выберите сборку или запустите её"
+        };
+
         let (tx, rx) = unbounded_channel();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -174,37 +232,36 @@ impl Default for BackendRust {
 
         Self {
             root_path: QString::from(root.to_string_lossy().as_ref()),
-            root,
+            config_path: QString::from(config_path.as_str()),
             user_name: QString::from(initial_user.as_str()),
-            user: initial_user.clone(),
-            status: QString::from("Выберите версию"),
+            status: QString::from(status),
             progress_label: QString::from(""),
             log_text: QString::from(""),
             versions_json: QString::from("[]"),
-            selected_id: QString::from(""),
-            selected_kind: QString::from(""),
-            version_count: 0,
+            instances_json: QString::from(instances_json.as_str()),
+            mods_json: QString::from(mods.as_str()),
+            mod_results_json: QString::from("[]"),
+            selected_instance: QString::from(sel_name.as_str()),
+            selected_version: QString::from(sel_version.as_str()),
+            selected_loader: QString::from(sel_loader.as_str()),
+            selected_instance_path: QString::from(sel_path.as_str()),
             memory_mb,
             res_width,
             res_height,
-            loader: QString::from(loader.as_str()),
-            instance_path: QString::from(""),
             progress: 0.0,
             busy: false,
             playing: false,
             snapshots: config.snapshots,
-            with_assets: config
-                .with_assets
-                .unwrap_or_else(|| std::env::var_os("RUNA_NO_ASSETS").is_none()),
-            selected_installed: false,
-            launcher,
+            with_assets,
+            root,
             rt,
             tx,
             rx,
             rows: Vec::new(),
+            instances,
+            selected_build: selected,
             log_path: None,
             log_offset: 0,
-            selected: None,
             autostart: std::env::var("RUNA_AUTOSTART").ok(),
             config,
         }
@@ -213,29 +270,116 @@ impl Default for BackendRust {
 
 impl qobject::Backend {
     pub fn refresh(mut self: Pin<&mut Self>) {
+        self.as_mut().reload_instances(None);
+
         let snapshots = *self.snapshots();
-        let (rt, launcher, tx) = {
+        let (rt, tx, root, jobs) = {
             let rust = self.as_mut().rust_mut();
             (
                 rust.rt.handle().clone(),
-                Arc::clone(&rust.launcher),
                 rust.tx.clone(),
+                RootPaths::new(rust.root.clone()),
+                rust.config.jobs.max(1),
             )
         };
-        worker::refresh(&rt, launcher, tx, snapshots);
-        self.as_mut().set_status(QString::from("Обновляю список версий…"));
+        worker::list_versions(&rt, root, tx, snapshots, jobs);
+
+        let autostart = self.as_mut().rust_mut().autostart.take();
+        if let Some(name) = autostart {
+            let exists = {
+                let rust = self.as_mut().rust_mut();
+                rust.instances.iter().any(|build| build.name == name)
+            };
+            if exists {
+                self.as_mut().select_instance(&QString::from(&name));
+                self.as_mut().start(true);
+            } else {
+                self.as_mut()
+                    .set_status(QString::from(format!("Сборка {name} не найдена")));
+            }
+        }
     }
 
-    pub fn select(mut self: Pin<&mut Self>, id: &QString, kind: &QString, installed: bool) {
-        let id = id.to_string();
-        let kind = kind.to_string();
-        self.as_mut().rust_mut().selected = Some((id.clone(), kind.clone()));
-        self.as_mut().set_selected_id(QString::from(&id));
-        self.as_mut().set_selected_kind(QString::from(&kind));
-        self.as_mut().set_selected_installed(installed);
-        self.as_mut().update_instance_path();
-        self.as_mut()
-            .set_status(QString::from(if installed { "Готова к запуску" } else { "Не установлена" }));
+    pub fn select_instance(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if name.is_empty() {
+            self.as_mut().apply_selected(None);
+            self.as_mut().set_status(QString::from("Сборка не выбрана"));
+            return;
+        }
+        let build = {
+            let rust = self.as_mut().rust_mut();
+            rust.instances
+                .iter()
+                .find(|build| build.name == name)
+                .cloned()
+        };
+        match build {
+            Some(build) => {
+                self.as_mut().apply_selected(Some(build));
+                self.as_mut()
+                    .set_status(QString::from("Сборка готова к установке/запуску"));
+            }
+            None => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Сборка {name} не найдена")));
+            }
+        }
+    }
+
+    pub fn create_instance(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        version: &QString,
+        loader: &QString,
+        loader_version: &QString,
+    ) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let name_s = name.to_string();
+        let version_s = version.to_string();
+        let loader_s = loader.to_string();
+        let loader_version_s = loader_version.to_string().trim().to_string();
+
+        let result = (|| -> anyhow::Result<Instance> {
+            let parsed = Loader::parse(&loader_s)?;
+            let mut build = Instance::create(&root, &name_s, &version_s, parsed)?;
+            if !loader_version_s.is_empty() {
+                if parsed != Loader::NeoForge {
+                    anyhow::bail!("loader version only applies to neoforge builds");
+                }
+                build.loader_version = Some(loader_version_s);
+                build.save(&root)?;
+            }
+            Ok(build)
+        })();
+
+        match result {
+            Ok(build) => {
+                self.as_mut().reload_instances(Some(&build.name));
+                self.as_mut()
+                    .set_status(QString::from(format!("Создана сборка {}", build.name)));
+            }
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+            }
+        }
+    }
+
+    pub fn remove_instance(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        match Instance::remove(&root, &name) {
+            Ok(()) => {
+                self.as_mut().reload_instances(None);
+                self.as_mut()
+                    .set_status(QString::from(format!("Сборка {name} удалена")));
+            }
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+            }
+        }
     }
 
     pub fn install_selected(mut self: Pin<&mut Self>) {
@@ -246,9 +390,128 @@ impl qobject::Backend {
         self.as_mut().start(true);
     }
 
-    pub fn apply_assets(mut self: Pin<&mut Self>, on: bool) {
-        self.as_mut().set_with_assets(on);
-        self.as_mut().persist();
+    pub fn search_mods(mut self: Pin<&mut Self>, query: &QString) {
+        let build = self.selected_instance().to_string();
+        if build.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Сначала выберите сборку"));
+            return;
+        }
+        if *self.busy() {
+            return;
+        }
+        let query = query.to_string();
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::search_mods(&rt, root, tx, build, query);
+        self.as_mut()
+            .set_status(QString::from("Загружаю моды с Modrinth…"));
+    }
+
+    pub fn install_mods(mut self: Pin<&mut Self>, slugs_json: &QString) {
+        let build = self.selected_instance().to_string();
+        if build.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Сначала выберите сборку"));
+            return;
+        }
+        if *self.busy() {
+            return;
+        }
+        let slugs: Vec<String> = match serde_json::from_str(&slugs_json.to_string()) {
+            Ok(slugs) => slugs,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Ошибка списка модов: {error}")));
+                return;
+            }
+        };
+        if slugs.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Не выбрано ни одного мода"));
+            return;
+        }
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::install_mods(&rt, root, tx, build, slugs);
+        self.as_mut().set_busy(true);
+        self.as_mut().set_progress(0.0);
+        self.as_mut()
+            .set_status(QString::from("Установка выбранных модов…"));
+    }
+
+    pub fn refresh_mods(mut self: Pin<&mut Self>) {
+        self.as_mut().reload_mods();
+        self.as_mut().set_mod_results_json(QString::from("[]"));
+    }
+
+    pub fn open_mods_dir(mut self: Pin<&mut Self>) {
+        let build_name = self.selected_instance().to_string();
+        if build_name.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Сначала выберите сборку"));
+            return;
+        }
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let build = match Instance::load(&root, &build_name) {
+            Ok(build) => build,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                return;
+            }
+        };
+        let dir = build.mods_dir(&root);
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.as_mut().set_status(QString::from(format!(
+                "Не удалось создать {}: {error}",
+                dir.display()
+            )));
+            return;
+        }
+
+        let spawned = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg(&dir).spawn()
+        } else if cfg!(windows) {
+            std::process::Command::new("explorer").arg(&dir).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(&dir).spawn()
+        };
+        match spawned {
+            Ok(_) => self
+                .as_mut()
+                .set_status(QString::from("Открыта папка модов")),
+            Err(error) => self.as_mut().set_status(QString::from(format!(
+                "Не удалось открыть {}: {error}",
+                dir.display()
+            ))),
+        }
+    }
+
+    pub fn remove_mod(mut self: Pin<&mut Self>, file: &QString) {
+        let file = file.to_string();
+        let build_name = self.selected_instance().to_string();
+        if build_name.is_empty() {
+            return;
+        }
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let build = match Instance::load(&root, &build_name) {
+            Ok(build) => build,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                return;
+            }
+        };
+        match mods::remove(&root, &build, &file) {
+            Ok(()) => {
+                self.as_mut().reload_mods();
+                self.as_mut()
+                    .set_status(QString::from(format!("Удалён мод {file}")));
+            }
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+            }
+        }
     }
 
     pub fn apply_memory(mut self: Pin<&mut Self>, mb: i32) {
@@ -263,11 +526,8 @@ impl qobject::Backend {
         self.as_mut().persist();
     }
 
-    pub fn apply_loader(mut self: Pin<&mut Self>, neoforge: bool) {
-        let loader = if neoforge { "neoforge" } else { "vanilla" };
-        self.as_mut().set_loader(QString::from(loader));
-        self.as_mut().set_selected_installed(false);
-        self.as_mut().update_instance_path();
+    pub fn apply_assets(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().set_with_assets(on);
         self.as_mut().persist();
     }
 
@@ -279,34 +539,39 @@ impl qobject::Backend {
 
     pub fn set_user(mut self: Pin<&mut Self>, name: &QString) {
         let name = name.to_string();
-        self.as_mut().rust_mut().user = name.clone();
-        self.as_mut().set_user_name(QString::from(&name));
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Имя игрока не может быть пустым"));
+            return;
+        }
+        self.as_mut().set_user_name(QString::from(trimmed));
         self.as_mut().persist();
     }
 
     pub fn set_root(mut self: Pin<&mut Self>, path: &QString) {
-        let path = PathBuf::from(path.to_string());
-        let launcher = match Launcher::new(path.clone(), 8) {
-            Ok(launcher) => Arc::new(launcher),
-            Err(error) => {
-                self.as_mut()
-                    .set_status(QString::from(format!("Некорректный путь: {error:#}")));
-                return;
-            }
+        let raw = path.to_string();
+        let trimmed = raw.trim();
+        let path = if trimmed.is_empty() {
+            paths::data_root()
+        } else {
+            PathBuf::from(trimmed)
         };
         {
             let mut rust = self.as_mut().rust_mut();
             rust.root = path.clone();
-            rust.launcher = launcher;
-            rust.rows.clear();
-            rust.selected = None;
+            rust.instances.clear();
+            rust.selected_build = None;
+            rust.log_path = None;
+            rust.log_offset = 0;
         }
         self.as_mut()
             .set_root_path(QString::from(path.to_string_lossy().as_ref()));
-        self.as_mut().set_versions_json(QString::from("[]"));
-        self.as_mut().set_version_count(0);
+        self.as_mut().set_log_text(QString::from(""));
         self.as_mut().persist();
-        self.as_mut().refresh();
+        self.as_mut().reload_instances(None);
+        self.as_mut()
+            .set_status(QString::from("Каталог данных изменён"));
     }
 
     pub fn poll(mut self: Pin<&mut Self>) {
@@ -321,26 +586,11 @@ impl qobject::Backend {
         for event in events {
             match event {
                 Event::Versions(rows) => {
+                    let json = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string());
                     self.as_mut().rust_mut().rows = rows;
-                    self.as_mut().sync_versions();
-                    self.as_mut().maybe_autostart();
-                }
-                Event::Installed(id) => {
-                    {
-                        let mut rust = self.as_mut().rust_mut();
-                        for row in &mut rust.rows {
-                            if row.id == id {
-                                row.installed = true;
-                            }
-                        }
-                    }
-                    self.as_mut().sync_versions();
+                    self.as_mut().set_versions_json(QString::from(&json));
                 }
                 Event::Status(text) => self.as_mut().set_status(QString::from(text)),
-                Event::LoaderReady(version) => {
-                    self.as_mut()
-                        .set_status(QString::from(format!("NeoForge {version} установлен")));
-                }
                 Event::Progress { done, total, label } => {
                     let ratio = if total == 0 {
                         0.0
@@ -348,15 +598,17 @@ impl qobject::Backend {
                         done as f64 / total as f64
                     };
                     self.as_mut().set_progress(ratio);
-                    self.as_mut().set_progress_label(QString::from(format!(
-                        "{done}/{total} · {label}"
-                    )));
+                    self.as_mut()
+                        .set_progress_label(QString::from(format!("{done}/{total} · {label}")));
                 }
                 Event::Busy(busy) => {
                     self.as_mut().set_busy(busy);
                     if !busy {
                         self.as_mut().set_progress(0.0);
                     }
+                }
+                Event::Finished { build } => {
+                    self.as_mut().reload_instances(Some(&build));
                 }
                 Event::Launched { log } => {
                     {
@@ -370,12 +622,25 @@ impl qobject::Backend {
                 Event::Exited(code) => {
                     self.as_mut().set_playing(false);
                     self.as_mut().set_busy(false);
-                    self.as_mut().set_status(QString::from(format!("Игра завершилась (код {code})")));
+                    self.as_mut().set_progress(0.0);
+                    self.as_mut()
+                        .set_status(QString::from(format!("Игра завершилась (код {code})")));
                 }
                 Event::Error(error) => {
                     self.as_mut().set_playing(false);
                     self.as_mut().set_busy(false);
+                    self.as_mut().set_progress(0.0);
                     self.as_mut().set_status(QString::from(error));
+                }
+                Event::ModResults(hits) => {
+                    let count = hits.len();
+                    let json = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
+                    self.as_mut().set_mod_results_json(QString::from(&json));
+                    self.as_mut()
+                        .set_status(QString::from(format!("Найдено модов: {count}")));
+                }
+                Event::ModsChanged => {
+                    self.as_mut().reload_mods();
                 }
             }
         }
@@ -385,96 +650,117 @@ impl qobject::Backend {
 }
 
 impl qobject::Backend {
-    /// Install (and optionally launch) the selected version on the runtime.
+    /// Install (and optionally launch) the selected build on the runtime.
     fn start(mut self: Pin<&mut Self>, launch: bool) {
-        let id = self.selected_id().to_string();
-        if id.is_empty() {
-            self.as_mut().set_status(QString::from("Сначала выберите версию"));
+        let build = self.selected_instance().to_string();
+        if build.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Сначала выберите или создайте сборку"));
             return;
         }
         if *self.busy() {
             return;
         }
 
-        let with_assets = *self.with_assets();
-        let loader = if self.loader().to_string() == "neoforge" {
-            Loader::NeoForge
-        } else {
-            Loader::Vanilla
-        };
-        let instance = match loader {
-            Loader::NeoForge => format!("neoforge-{id}"),
-            Loader::Vanilla => format!("vanilla-{id}"),
-        };
         let settings = LaunchSettings {
-            memory_mb: *self.memory_mb() as u32,
-            resolution: Some((*self.res_width() as u32, *self.res_height() as u32)),
+            memory_mb: (*self.memory_mb()).max(0) as u32,
+            resolution: Some((
+                (*self.res_width()).clamp(1, 16384) as u32,
+                (*self.res_height()).clamp(1, 16384) as u32,
+            )),
             extra_jvm_args: Vec::new(),
         };
         let user = self.user_name().to_string();
-        let (rt, launcher, tx) = {
-            let rust = self.as_mut().rust_mut();
-            (
-                rust.rt.handle().clone(),
-                Arc::clone(&rust.launcher),
-                rust.tx.clone(),
-            )
-        };
+        let with_assets = *self.with_assets();
+        let (rt, tx, root, jobs) = self.as_ref().worker_handle();
         worker::run(
             &rt,
-            launcher,
+            root,
             tx,
-            worker::RunRequest {
-                id,
+            RunRequest {
+                build,
                 user,
-                instance,
                 launch,
                 with_assets,
-                loader,
+                jobs,
                 settings,
             },
         );
         self.as_mut().set_busy(true);
         self.as_mut().set_progress(0.0);
+        self.as_mut().set_progress_label(QString::from(""));
     }
 
-    /// Debug hook: `RUNA_AUTOSTART=<id>` starts that version once the list loads.
-    fn maybe_autostart(mut self: Pin<&mut Self>) {
-        let Some(id) = self.as_mut().rust_mut().autostart.take() else {
-            return;
-        };
-        let found = {
-            let rust = self.as_mut().rust_mut();
-            rust.rows
-                .iter()
-                .find(|row| row.id == id)
-                .map(|row| (row.id.clone(), row.kind.clone(), row.installed))
-        };
-        if let Some((id, kind, installed)) = found {
-            self.as_mut()
-                .select(&QString::from(&id), &QString::from(&kind), installed);
-            self.as_mut().start(true);
-        } else {
-            self.as_mut()
-                .set_status(QString::from(format!("Версия {id} не найдена")));
-        }
+    fn worker_handle(
+        self: Pin<&Self>,
+    ) -> (
+        tokio::runtime::Handle,
+        UnboundedSender<Event>,
+        RootPaths,
+        usize,
+    ) {
+        let rust = self.rust();
+        (
+            rust.rt.handle().clone(),
+            rust.tx.clone(),
+            RootPaths::new(rust.root.clone()),
+            rust.config.jobs.max(1),
+        )
     }
 
-    /// Re-serialize rows so QML can rebuild its `ListModel`.
-    fn sync_versions(mut self: Pin<&mut Self>) {
-        let (json, count) = {
-            let rust = self.as_mut().rust_mut();
-            (
-                serde_json::to_string(&rust.rows).unwrap_or_else(|_| "[]".to_string()),
-                rust.rows.len() as i32,
-            )
+    /// Reload builds from disk and keep (or change) the selection.
+    fn reload_instances(mut self: Pin<&mut Self>, want: Option<&str>) {
+        let (json, chosen) = {
+            let mut rust = self.as_mut().rust_mut();
+            let root = RootPaths::new(rust.root.clone());
+            let list = Instance::list(&root).unwrap_or_default();
+            let json = instances_json(&list, &root);
+            let target = want
+                .map(str::to_string)
+                .or_else(|| rust.selected_build.as_ref().map(|build| build.name.clone()));
+            let chosen = target
+                .and_then(|name| list.iter().find(|build| build.name == name).cloned())
+                .or_else(|| list.first().cloned());
+            rust.instances = list;
+            (json, chosen)
         };
-        self.as_mut().set_versions_json(QString::from(&json));
-        self.as_mut().set_version_count(count);
-        if !*self.busy() {
-            self.as_mut()
-                .set_status(QString::from(format!("Версий: {count}")));
-        }
+        self.as_mut().set_instances_json(QString::from(&json));
+        self.as_mut().apply_selected(chosen);
+    }
+
+    fn apply_selected(mut self: Pin<&mut Self>, build: Option<Instance>) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let (name, version, loader, path, mods) = match &build {
+            Some(build) => (
+                build.name.clone(),
+                build.version.clone(),
+                build.loader.as_str().to_string(),
+                build.dir(&root).display().to_string(),
+                mods_json(&root, Some(build)),
+            ),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                "[]".to_string(),
+            ),
+        };
+        self.as_mut().rust_mut().selected_build = build;
+        self.as_mut().set_selected_instance(QString::from(&name));
+        self.as_mut().set_selected_version(QString::from(&version));
+        self.as_mut().set_selected_loader(QString::from(&loader));
+        self.as_mut()
+            .set_selected_instance_path(QString::from(&path));
+        self.as_mut().set_mods_json(QString::from(&mods));
+        self.as_mut().set_mod_results_json(QString::from("[]"));
+    }
+
+    fn reload_mods(mut self: Pin<&mut Self>) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let build = self.as_ref().rust().selected_build.clone();
+        let json = mods_json(&root, build.as_ref());
+        self.as_mut().set_mods_json(QString::from(&json));
     }
 
     /// Append whatever the game wrote since the last poll.
@@ -493,55 +779,41 @@ impl qobject::Backend {
         if file.seek(SeekFrom::Start(offset)).is_err() {
             return;
         }
-        let mut chunk = String::new();
-        if file.read_to_string(&mut chunk).is_err() || chunk.is_empty() {
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
             return;
         }
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.log_offset = offset + chunk.len() as u64;
+            rust.log_offset = offset + bytes.len() as u64;
         }
-
+        let chunk = String::from_utf8_lossy(&bytes);
         let existing = self.log_text().to_string();
         self.as_mut()
             .set_log_text(QString::from(format!("{existing}{chunk}")));
     }
 
-    /// Persist the current settings to the GUI config file.
+    /// Persist the current settings to the shared config file.
     fn persist(mut self: Pin<&mut Self>) {
-        let mut config = {
-            let rust = self.as_mut().rust_mut();
-            rust.config.clone()
+        let mut config = self.as_ref().rust().config.clone();
+        config.root = {
+            let root = self.as_ref().rust().root.clone();
+            if root == paths::data_root() {
+                None
+            } else {
+                Some(root.display().to_string())
+            }
         };
-        config.root = Some(self.root_path().to_string());
-        config.user = Some(self.user_name().to_string());
+        config.user = self.user_name().to_string();
+        config.memory_mb = (*self.memory_mb()).max(0) as u32;
+        config.width = (*self.res_width()).clamp(1, 16384) as u32;
+        config.height = (*self.res_height()).clamp(1, 16384) as u32;
+        config.with_assets = *self.with_assets();
         config.snapshots = *self.snapshots();
-        config.with_assets = Some(*self.with_assets());
-        config.memory_mb = Some((*self.memory_mb()).max(0) as u32);
-        config.width = Some((*self.res_width()).max(0) as u32);
-        config.height = Some((*self.res_height()).max(0) as u32);
-        config.loader = Some(self.loader().to_string());
 
         if let Err(error) = config.save() {
             eprintln!("runa-gui: cannot save settings: {error}");
         }
         self.as_mut().rust_mut().config = config;
-    }
-
-    /// Show where the selected version will keep its game files.
-    fn update_instance_path(mut self: Pin<&mut Self>) {
-        let id = self.selected_id().to_string();
-        if id.is_empty() {
-            self.as_mut().set_instance_path(QString::from(""));
-            return;
-        }
-        let instance = if self.loader().to_string() == "neoforge" {
-            format!("neoforge-{id}")
-        } else {
-            format!("vanilla-{id}")
-        };
-        let path = self.as_ref().rust().launcher.instance_dir(&instance);
-        self.as_mut()
-            .set_instance_path(QString::from(path.to_string_lossy().as_ref()));
     }
 }

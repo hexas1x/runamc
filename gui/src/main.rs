@@ -4,7 +4,6 @@
 //! built from `gui/` and links `runa-core` as a library, never through the CLI.
 
 mod backend;
-mod config;
 mod worker;
 
 fn main() {
@@ -17,8 +16,8 @@ fn main() {
         if argument == "--help" || argument == "-h" {
             println!("Runa GUI — обёртка над runa-core");
             println!("Использование: runa-gui [--version] [--help]");
-            println!("Каталог данных задаётся переменной RUNA_ROOT.");
-            println!("Аргументы: [версия] [--user ИМЯ] [--no-assets]");
+            println!("Каталог данных задаётся переменной RUNA_ROOT (или RUNA_DATA).");
+            println!("Аргументы: [сборка] [--user ИМЯ] [--no-assets]");
             return;
         }
         if argument == "--user" {
@@ -35,7 +34,7 @@ fn main() {
             eprintln!("неизвестный аргумент: {argument}");
             std::process::exit(2);
         }
-        // A bare version id starts that version as soon as the list loads.
+        // A bare build name starts that build as soon as the list loads.
         unsafe { std::env::set_var("RUNA_AUTOSTART", argument) };
     }
 

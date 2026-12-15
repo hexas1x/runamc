@@ -44,6 +44,7 @@ runa/
 ├── rust-toolchain.toml     # stable + rustfmt + clippy
 ├── build.sh                # сборка → dist/runa
 ├── test.sh                 # fmt + clippy + tests
+├── install.sh              # установка dist/runa + dist/runa-gui → ~/.local
 ├── README.md               # публичный README (RU + EN, якоря #ru/#en)
 ├── AGENTS.md               # этот файл
 ├── LICENSE                 # полный текст GNU GPL v3
@@ -64,9 +65,10 @@ runa/
 ├── gui/                    # опциональный GUI (не член workspace, свой Cargo.lock)
 │   ├── Cargo.toml          # cxx-qt 0.10 + Qt 6, path-dep на runa-core
 │   ├── build.rs            # QmlModule "Runa" (qml + backend.rs)
-│   ├── qml/                # Main.qml, RButton.qml, RVersionRow.qml
-│   └── src/                # main.rs, backend.rs (QObject), worker.rs (tokio),
-│                           # config.rs (настройки в $XDG_CONFIG_HOME/runa)
+│   ├── qml/                # Main.qml (сборки/моды/настройки/лог), RButton.qml,
+│   │                       # RVersionRow.qml
+│   └── src/                # main.rs, backend.rs (QObject: сборки, Config,
+│                           # моды), worker.rs (tokio: установка/запуск/Modrinth)
 └── (GUI ставится отдельно: ./build.sh --gui → dist/runa-gui)
 ```
 
@@ -98,7 +100,14 @@ src/
     └── neoforge.rs [x] резолв версии, установка, мерж inheritsFrom
 ```
 
-CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest] [--json]`,
+CLI: `runa help [КОМАНДА...]` (краткий список или справка по пути,
+напр. `runa help instance mods`, `runa help -S`), также короткий
+pacman-style синтаксис: `-I` info, `-V[solj]` versions, `-X[j]` inspect,
+`-S[dn]` install, `-L[dn]` launch, `-N[dn]` neoforge, `-C[j]` config
+(`-Cs` set, `-Cp` path), `-B` сборки (`-Bl[j]` list, `-Bn`, `-Bi[j]`,
+`-Br[y]`, `-Bp[dn]`, `-Bm...` mods). Короткие флаги значений: `-r` root,
+`-p` jobs, `-u` user, `-v` версия сборки, `-l` loader/limit. Полный
+канонический синтаксис сохранён: `runa info`, `runa versions [--snapshots] [--old] [--latest] [--json]`,
 `runa inspect <version> [--json]`, `runa install <version> [--root DIR]
 [--no-assets] [--jobs N] [--dry-run]`, `runa launch <version> [--user NAME]
 [--root DIR] [--jobs N] [--no-assets] [--dry-run]`, `runa neoforge <mc>
@@ -118,7 +127,8 @@ jobs, withAssets, snapshots`. CLI: `runa config [--json]`,
 **Сборки (Prism-style):** `runa instance list|new|info|remove|launch|mods`,
 `runa instance new <name> --version <mc> [--loader vanilla|neoforge]
 [--loader-version V]`, `runa instance mods <name> list|search <q>|add <slug>|
-remove <file>`, `runa instance launch <name> [--user] [--no-assets] [--dry-run]`.
+add-file <path>|remove <file>|dir`,
+`runa instance launch <name> [--user] [--no-assets] [--dry-run]`.
 Папка сборки `instances/<name>/` — это и есть game dir: `mods/`, `saves/`,
 `config/`, `shaderpacks/` и т.д. Метаданные — `runa-instance.json` (name,
 version, loader, loaderVersion). Миры/моды удаляются вместе со сборкой.
@@ -234,6 +244,8 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 ./test.sh                     # fmt + clippy + tests
 ./test.sh --fix               # автоисправления
 ./build.sh --gui              # + GUI → dist/runa-gui (Qt 6, cxx-qt)
+./install.sh                  # установить dist/runa + dist/runa-gui в ~/.local
+./install.sh --uninstall      # удалить установленные файлы
 cargo run -p runa-cli -- info # запуск из исходников
 (cd gui && cargo build --release)  # только GUI
 ./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных
@@ -266,16 +278,20 @@ cargo run -p runa-cli -- info # запуск из исходников
       ассетов. Проверено на 1.21.4 и 1.12.2 (скриншот:
       `assets/screenshot-gui.png`). Не входит в `runa`, ставится отдельно.
 - [x] **M3.1 — GUI polish (MVP-обёртка)**: память (`-Xmx`), разрешение
-      (1280x720 через `has_custom_resolution`), переключатель NeoForge,
-      путь инстанса, сохранение настроек в `$XDG_CONFIG_HOME/runa/gui.json`.
+      (1280x720 через `has_custom_resolution`), путь инстанса, общий с CLI
+      конфиг `$XDG_CONFIG_HOME/runa/config.json` (файл `gui.json` удалён).
       Проверено: NeoForge 21.4.161 из GUI с `-Xmx8192M` дошёл до
       `Setting user`, LWJGL 3.3.3.
-      **Текущий GUI — прототип**, не финал: иконки, i18n и полноценные
-      инстансы сознательно отложены до ремейка (M5).
+      **Текущий GUI — прототип**, не финал: иконки и i18n отложены до
+      ремейка (M5).
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
   - [x] XDG-пути + общий конфиг CLI/GUI (`~/.config/runa/config.json`)
   - [x] сборки (`instance.rs`): папка на сборку, лоадер, запуск
-  - [x] моды с Modrinth (`mods.rs` + `runa instance mods ...`)
+  - [x] моды с Modrinth (`mods.rs` + `runa instance mods ...`), ручное
+        добавление `.jar` (`add-file`, `dir`), ограничение vanilla-сборок
+  - [x] GUI: создание/выбор/удаление сборок, диалог модов как в Prism
+        (поиск, список выбранных, подтверждение, пакетная установка,
+        удаление, открыть папку `mods/`), общие настройки, живой лог
   - [ ] Fabric/Forge, импорт `.minecraft`, portable-режим
 - [ ] **M5 — крупный ремейк GUI**: новая архитектура интерфейса поверх
       `runa-core` (инстансы, профили, моды, i18n, иконки, тема, анимации).
@@ -302,6 +318,16 @@ cargo run -p runa-cli -- info # запуск из исходников
   `Launcher::command_with`/`launch_with`; `-Xmx` добавляется после аргументов
   версии, чтобы перебивать их. Разрешение включает фичу
   `has_custom_resolution`, иначе `--width/--height` отфильтруются `rules`.
+- GUI: конфиг берётся только из `runa_core::config::Config`
+  (`~/.config/runa/config.json`); отдельного `gui.json` больше нет.
+  Лог сборки — `<root>/logs/<имя сборки>.log` (`Launcher::log_path`),
+  его же читает GUI для живого вывода.
+- Сборки: папка сборки — `$XDG_DATA_HOME/runa/instances/<имя>/` (она же
+  `game_directory`), внутри создаются `mods/, saves/, config/,
+  resourcepacks/, shaderpacks/`. `runa launch <ver>` и `runa neoforge <mc>`
+  автоматически создают/используют сборки `vanilla-<ver>` и `neoforge-<mc>`.
+  Моды с Modrinth доступны только сборкам с лоадером (vanilla → понятная
+  ошибка).
 - GUI (cxx-qt): свойства `#[qproperty]` должны быть полями `BackendRust`;
   `toggleX` не должен называться `setX` — иначе конфликт C++ с сеттером
   свойства. В QML-делегате не писать `installed: installed` — это

@@ -83,15 +83,26 @@ impl Config {
                 }
                 self.user = value.trim().to_string();
             }
-            "memory" | "memory_mb" | "memoryMb" => self.memory_mb = parse(value, "memory")?,
-            "width" => self.width = parse(value, "width")?,
-            "height" => self.height = parse(value, "height")?,
+            "memory" | "memory_mb" | "memoryMb" => {
+                self.memory_mb = parse::<u32>(value, "memory")?.min(65536)
+            }
+            "width" => self.width = parse::<u32>(value, "width")?.clamp(1, 16384),
+            "height" => self.height = parse::<u32>(value, "height")?.clamp(1, 16384),
             "jobs" => self.jobs = parse::<usize>(value, "jobs")?.max(1),
             "assets" | "with_assets" | "withAssets" => self.with_assets = parse_bool(value)?,
             "snapshots" => self.snapshots = parse_bool(value)?,
             other => anyhow::bail!("unknown setting: {other}"),
         }
         Ok(())
+    }
+
+    /// Per-launch knobs derived from the saved settings.
+    pub fn launch_settings(&self) -> crate::launcher::LaunchSettings {
+        crate::launcher::LaunchSettings {
+            memory_mb: self.memory_mb,
+            resolution: Some((self.width, self.height)),
+            extra_jvm_args: Vec::new(),
+        }
     }
 
     /// Human-readable `key = value` pairs for `runa config`.
@@ -149,5 +160,6 @@ mod tests {
         assert_eq!(config.user, DEFAULT_USER);
         assert!(config.with_assets);
         assert!(config.data_root().ends_with("runa"));
+        assert!(crate::paths::config_file().ends_with("runa/config.json"));
     }
 }

@@ -73,15 +73,42 @@ fn loader_category(loader: Loader) -> Option<&'static str> {
     }
 }
 
-fn facets(mc: &str, loader: Loader) -> String {
-    let mut parts = vec![
+fn require_loader(loader: Loader) -> Result<&'static str> {
+    loader_category(loader).ok_or_else(|| {
+        anyhow::anyhow!(
+            "this build is vanilla and cannot load mods; create a build with a loader (neoforge)"
+        )
+    })
+}
+
+fn facets(mc: &str, loader: Loader) -> Result<String> {
+    let category = require_loader(loader)?;
+    let parts = [
         "[\"project_type:mod\"]".to_string(),
         format!("[\"versions:{mc}\"]"),
+        format!("[\"categories:{category}\"]"),
     ];
-    if let Some(category) = loader_category(loader) {
-        parts.push(format!("[\"categories:{category}\"]"));
+    Ok(format!("[{}]", parts.join(",")))
+}
+
+/// Query parameters for Modrinth search: empty query returns popular mods.
+pub(crate) fn search_params(
+    query: &str,
+    limit: usize,
+    facets: String,
+) -> Vec<(&'static str, String)> {
+    let mut params = vec![
+        ("limit", limit.clamp(1, 100).to_string()),
+        ("facets", facets),
+    ];
+    let query = query.trim();
+    if query.is_empty() {
+        params.push(("index", "downloads".to_string()));
+    } else {
+        params.push(("query", query.to_string()));
+        params.push(("index", "relevance".to_string()));
     }
-    format!("[{}]", parts.join(","))
+    params
 }
 
 /// Search mods compatible with the build's version and loader.
@@ -92,14 +119,12 @@ pub async fn search(
     loader: Loader,
     limit: usize,
 ) -> Result<Vec<ModHit>> {
+    let facets = facets(mc, loader)?;
+    let params = search_params(query, limit, facets);
     let url = format!("{API}/search");
     let response = client
         .get(&url)
-        .query(&[
-            ("query", query.to_string()),
-            ("limit", limit.clamp(1, 50).to_string()),
-            ("facets", facets(mc, loader)),
-        ])
+        .query(&params)
         .send()
         .await
         .context("search Modrinth")?
@@ -129,11 +154,9 @@ pub async fn install(
     instance: &Instance,
     project: &str,
 ) -> Result<InstalledMod> {
+    let category = require_loader(instance.loader)?;
     let url = format!("{API}/project/{project}/version");
-    let loaders = match loader_category(instance.loader) {
-        Some(loader) => format!("[\"{loader}\"]"),
-        None => "[\"minecraft\"]".to_string(),
-    };
+    let loaders = format!("[\"{category}\"]");
 
     let versions = client
         .get(&url)
@@ -201,6 +224,31 @@ pub fn list(root: &RootPaths, instance: &Instance) -> Result<Vec<String>> {
     Ok(mods)
 }
 
+/// Copy a locally downloaded `.jar` into the build's `mods/` folder.
+pub fn install_file(
+    root: &RootPaths,
+    instance: &Instance,
+    source: &std::path::Path,
+) -> Result<String> {
+    require_loader(instance.loader)?;
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .with_context(|| format!("invalid mod file path: {}", source.display()))?;
+    if !file_name.ends_with(".jar") {
+        bail!("mod file must be a .jar: {file_name}");
+    }
+
+    let dir = instance.mods_dir(root);
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    let dest = dir.join(file_name);
+    if dest != source {
+        std::fs::copy(source, &dest)
+            .with_context(|| format!("copy {} to {}", source.display(), dest.display()))?;
+    }
+    Ok(file_name.to_string())
+}
+
 /// Remove a mod by file name (must stay inside `mods/`).
 pub fn remove(root: &RootPaths, instance: &Instance, file: &str) -> Result<()> {
     if file.contains('/') || file.contains('\\') || file.contains("..") {
@@ -208,4 +256,49 @@ pub fn remove(root: &RootPaths, instance: &Instance, file: &str) -> Result<()> {
     }
     let path = instance.mods_dir(root).join(file);
     std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> RootPaths {
+        let dir = std::env::temp_dir().join(format!("runa-mods-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        RootPaths::new(dir)
+    }
+
+    #[test]
+    fn search_params_default_to_popular() {
+        let params = search_params("  ", 250, "[]".into());
+        assert!(params.contains(&("index", "downloads".to_string())));
+        assert!(params.contains(&("limit", "100".to_string())));
+        assert!(!params.iter().any(|(key, _)| *key == "query"));
+
+        let params = search_params(" jei ", 10, "[]".into());
+        assert!(params.contains(&("query", "jei".to_string())));
+        assert!(params.contains(&("index", "relevance".to_string())));
+    }
+
+    #[test]
+    fn manual_mod_copy_and_loader_check() {
+        let root = temp_root("manual");
+        let vanilla = Instance::create(&root, "Vanilla", "1.21.4", Loader::Vanilla).unwrap();
+        let source = root.root().join("example.jar");
+        std::fs::create_dir_all(root.root()).unwrap();
+        std::fs::write(&source, b"jar").unwrap();
+        assert!(install_file(&root, &vanilla, &source).is_err());
+
+        let neo = Instance::create(&root, "Neo", "1.21.4", Loader::NeoForge).unwrap();
+        assert_eq!(install_file(&root, &neo, &source).unwrap(), "example.jar");
+        assert!(neo.mods_dir(&root).join("example.jar").is_file());
+        assert_eq!(list(&root, &neo).unwrap(), vec!["example.jar"]);
+
+        let bad = root.root().join("notes.txt");
+        std::fs::write(&bad, b"text").unwrap();
+        assert!(install_file(&root, &neo, &bad).is_err());
+
+        remove(&root, &neo, "example.jar").unwrap();
+        assert!(list(&root, &neo).unwrap().is_empty());
+    }
 }

@@ -56,10 +56,21 @@ pub struct Instance {
     pub created: u64,
 }
 
+/// Standard game-directory subfolders created with every build.
+pub const GAME_DIRS: [&str; 5] = ["mods", "saves", "config", "resourcepacks", "shaderpacks"];
+
 impl Instance {
     /// Create a build folder and its metadata file.
     pub fn create(root: &RootPaths, name: &str, version: &str, loader: Loader) -> Result<Self> {
+        let name = name.trim();
+        let version = version.trim();
         validate_name(name)?;
+        if version.is_empty() {
+            bail!("Minecraft version must not be empty");
+        }
+        if version.chars().any(|ch| ch.is_control()) {
+            bail!("Minecraft version contains control characters");
+        }
         let instance = Self {
             name: name.to_string(),
             version: version.to_string(),
@@ -72,10 +83,17 @@ impl Instance {
         if dir.join(META_FILE).exists() {
             bail!("build already exists: {name}");
         }
-        std::fs::create_dir_all(dir.join("mods"))
-            .with_context(|| format!("create {}", dir.join("mods").display()))?;
+        for subdir in GAME_DIRS {
+            let path = dir.join(subdir);
+            std::fs::create_dir_all(&path).with_context(|| format!("create {}", path.display()))?;
+        }
         instance.save(root)?;
         Ok(instance)
+    }
+
+    /// Whether a build with this name exists on disk.
+    pub fn exists(root: &RootPaths, name: &str) -> bool {
+        validate_name(name).is_ok() && root.instance_dir(name.trim()).join(META_FILE).is_file()
     }
 
     pub fn load(root: &RootPaths, name: &str) -> Result<Self> {
@@ -227,19 +245,31 @@ mod tests {
     #[test]
     fn creates_lists_and_removes() {
         let root = temp_root("crud");
-        let build = Instance::create(&root, "My Pack", "1.21.4", Loader::NeoForge).unwrap();
+        let build = Instance::create(&root, " My Pack ", "1.21.4", Loader::NeoForge).unwrap();
+        assert_eq!(build.name, "My Pack");
         assert_eq!(build.version, "1.21.4");
         assert_eq!(build.resolved_version(), "1.21.4");
+        assert!(Instance::exists(&root, "My Pack"));
 
         let loaded = Instance::load(&root, "My Pack").unwrap();
         assert_eq!(loaded.name, "My Pack");
         assert!(loaded.mods_dir(&root).is_dir());
+        for subdir in GAME_DIRS {
+            assert!(loaded.dir(&root).join(subdir).is_dir(), "{subdir} missing");
+        }
 
         let all = Instance::list(&root).unwrap();
         assert_eq!(all.len(), 1);
 
         Instance::remove(&root, "My Pack").unwrap();
         assert!(Instance::list(&root).unwrap().is_empty());
+        assert!(!Instance::exists(&root, "My Pack"));
+    }
+
+    #[test]
+    fn rejects_empty_version() {
+        let root = temp_root("empty-version");
+        assert!(Instance::create(&root, "Pack", "  ", Loader::Vanilla).is_err());
     }
 
     #[test]

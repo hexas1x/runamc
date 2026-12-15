@@ -1,33 +1,19 @@
-//! Background jobs. Everything network- or process-heavy runs on the tokio
-//! runtime; the QML thread only drains [`Event`]s in `Backend::poll`.
+//! Background jobs for the GUI: install/launch a build and talk to Modrinth.
+//! The QML thread only drains [`Event`]s in `Backend::poll`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
-use runa_core::launcher::{LaunchSettings, Launcher};
-use serde::Serialize;
+use runa_core::http;
+use runa_core::instance::Instance;
+use runa_core::launcher::{LaunchSettings, Launcher, VersionInfo};
+use runa_core::mods::{self, ModHit};
+use runa_core::paths::RootPaths;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// One row of the version list handed to QML.
-#[derive(Debug, Clone, Serialize)]
-pub struct Row {
-    pub id: String,
-    pub kind: String,
-    #[serde(rename = "releaseTime")]
-    pub release_time: String,
-    pub installed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Loader {
-    Vanilla,
-    NeoForge,
-}
-
 pub enum Event {
-    Versions(Vec<Row>),
     Status(String),
     Progress {
         done: usize,
@@ -35,75 +21,55 @@ pub enum Event {
         label: String,
     },
     Busy(bool),
-    Installed(String),
+    Finished {
+        build: String,
+    },
     Launched {
         log: PathBuf,
     },
-    LoaderReady(String),
     Exited(i32),
     Error(String),
+    ModResults(Vec<ModHit>),
+    ModsChanged,
+    Versions(Vec<VersionInfo>),
 }
 
-pub fn refresh(
-    rt: &Handle,
-    launcher: Arc<Launcher>,
-    tx: UnboundedSender<Event>,
-    snapshots: bool,
-) {
-    rt.spawn(async move {
-        match launcher.list_versions(snapshots, false).await {
-            Ok(versions) => {
-                let rows = versions
-                    .into_iter()
-                    .map(|version| Row {
-                        installed: launcher.is_installed(&version.id),
-                        id: version.id,
-                        kind: version.kind,
-                        release_time: version.release_time,
-                    })
-                    .collect();
-                let _ = tx.send(Event::Versions(rows));
-            }
-            Err(error) => {
-                let _ = tx.send(Event::Error(format!("{error:#}")));
-            }
-        }
-    });
-}
-
-/// Everything one install/launch job needs.
+/// Install the build's version/loader and, if `launch`, start the game.
 pub struct RunRequest {
-    pub id: String,
+    pub build: String,
     pub user: String,
-    pub instance: String,
     pub launch: bool,
     pub with_assets: bool,
-    pub loader: Loader,
+    pub jobs: usize,
     pub settings: LaunchSettings,
 }
 
-/// Install the version and, when `launch` is set, start the game afterwards.
-pub fn run(rt: &Handle, launcher: Arc<Launcher>, tx: UnboundedSender<Event>, request: RunRequest) {
+pub fn run(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, request: RunRequest) {
     rt.spawn(async move {
         let RunRequest {
-            id,
+            build: build_name,
             user,
-            instance,
             launch,
             with_assets,
-            loader,
+            jobs,
             settings,
         } = request;
-        let _ = tx.send(Event::Busy(true));
-        let _ = tx.send(Event::Status(format!("Подготовка {id}…")));
 
-        let plan = match prepare(&launcher, &id, loader, with_assets, &tx).await {
+        let _ = tx.send(Event::Busy(true));
+        let _ = tx.send(Event::Status(format!("Подготовка сборки {build_name}…")));
+
+        let client = match http::client() {
+            Ok(client) => client,
+            Err(error) => return fail(&tx, error),
+        };
+        let mut build = match Instance::load(&root, &build_name) {
+            Ok(build) => build,
+            Err(error) => return fail(&tx, error),
+        };
+
+        let plan = match build.plan(&client, &root, with_assets, jobs).await {
             Ok(plan) => plan,
-            Err(error) => {
-                let _ = tx.send(Event::Error(format!("{error:#}")));
-                let _ = tx.send(Event::Busy(false));
-                return;
-            }
+            Err(error) => return fail(&tx, error),
         };
 
         let total = plan.tasks.len();
@@ -116,68 +82,160 @@ pub fn run(rt: &Handle, launcher: Arc<Launcher>, tx: UnboundedSender<Event>, req
             label: format!("{total} файлов"),
         });
 
-        let installed = launcher
-            .install(&plan, move |task| {
-                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = progress_tx.send(Event::Progress {
-                    done: n,
-                    total,
-                    label: task.label.clone(),
-                });
-            })
-            .await;
+        let result = runa_core::install::install(&client, &plan, jobs, move |task| {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = progress_tx.send(Event::Progress {
+                done: n,
+                total,
+                label: task.label.clone(),
+            });
+        })
+        .await;
 
-        if let Err(error) = installed {
-            let _ = tx.send(Event::Error(format!("{error:#}")));
-            let _ = tx.send(Event::Busy(false));
-            return;
+        if let Err(error) = result {
+            return fail(&tx, error);
         }
 
-        let _ = tx.send(Event::Installed(id.clone()));
+        let _ = tx.send(Event::Finished {
+            build: build_name.clone(),
+        });
 
         if !launch {
-            let _ = tx.send(Event::Status(format!("{id} установлена")));
+            let _ = tx.send(Event::Status(format!("Сборка {build_name} установлена")));
             let _ = tx.send(Event::Busy(false));
             return;
         }
 
-        let log = launcher.logs_dir().join(format!("{}.log", plan.version.id));
+        let launcher = match Launcher::new(root.root(), jobs) {
+            Ok(launcher) => launcher,
+            Err(error) => return fail(&tx, error),
+        };
+        let log = launcher.log_path(&build_name);
         let _ = tx.send(Event::Launched { log });
         let _ = tx.send(Event::Status("Игра запущена".to_string()));
 
         match launcher
-            .launch_with(&plan, &user, &instance, &settings)
+            .launch_with(&plan, &user, &build_name, &settings)
             .await
         {
             Ok(code) => {
                 let _ = tx.send(Event::Exited(code));
             }
-            Err(error) => {
-                let _ = tx.send(Event::Error(format!("{error:#}")));
-                let _ = tx.send(Event::Busy(false));
-            }
+            Err(error) => fail(&tx, error),
         }
     });
 }
 
-/// Build the install plan, installing NeoForge first when requested.
-async fn prepare(
-    launcher: &Launcher,
-    id: &str,
-    loader: Loader,
-    with_assets: bool,
-    tx: &UnboundedSender<Event>,
-) -> anyhow::Result<runa_core::install::InstallPlan> {
-    match loader {
-        Loader::Vanilla => launcher.plan(id, with_assets).await,
-        Loader::NeoForge => {
-            let _ = tx.send(Event::Status(format!("Устанавливаю NeoForge для {id}…")));
-            let (loader_version, version_id) = launcher
-                .install_neoforge(id, None, with_assets)
-                .await?;
-            let _ = tx.send(Event::LoaderReady(loader_version.clone()));
-            let _ = tx.send(Event::Status(format!("NeoForge {loader_version} готов")));
-            launcher.neoforge_plan(&version_id, with_assets).await
+pub fn search_mods(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    build: String,
+    query: String,
+) {
+    rt.spawn(async move {
+        let client = match http::client() {
+            Ok(client) => client,
+            Err(error) => return fail(&tx, error),
+        };
+        let instance = match Instance::load(&root, &build) {
+            Ok(instance) => instance,
+            Err(error) => return fail(&tx, error),
+        };
+        match mods::search(&client, &query, &instance.version, instance.loader, 100).await {
+            Ok(hits) => {
+                let _ = tx.send(Event::ModResults(hits));
+            }
+            Err(error) => fail(&tx, error),
         }
-    }
+    });
+}
+
+pub fn install_mods(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    build: String,
+    slugs: Vec<String>,
+) {
+    rt.spawn(async move {
+        let _ = tx.send(Event::Busy(true));
+        let _ = tx.send(Event::Status(format!(
+            "Подготовка установки модов ({})…",
+            slugs.len()
+        )));
+
+        let client = match http::client() {
+            Ok(client) => client,
+            Err(error) => return fail(&tx, error),
+        };
+        let instance = match Instance::load(&root, &build) {
+            Ok(instance) => instance,
+            Err(error) => return fail(&tx, error),
+        };
+
+        let total = slugs.len();
+        let mut installed = 0usize;
+        let mut failures = Vec::new();
+        for (index, slug) in slugs.iter().enumerate() {
+            let _ = tx.send(Event::Status(format!(
+                "Скачиваю мод {slug} ({}/{total})…",
+                index + 1
+            )));
+            let _ = tx.send(Event::Progress {
+                done: index,
+                total,
+                label: slug.clone(),
+            });
+            match mods::install(&client, &root, &instance, slug).await {
+                Ok(_) => installed += 1,
+                Err(error) => failures.push(format!("{slug}: {error:#}")),
+            }
+        }
+
+        if installed > 0 {
+            let _ = tx.send(Event::ModsChanged);
+        }
+        let _ = tx.send(Event::Progress {
+            done: total,
+            total,
+            label: String::new(),
+        });
+        if failures.is_empty() {
+            let _ = tx.send(Event::Status(format!("Установлено модов: {installed}")));
+        } else {
+            let _ = tx.send(Event::Status(format!(
+                "Установлено: {installed}, ошибок: {} — {}",
+                failures.len(),
+                failures.join("; ")
+            )));
+        }
+        let _ = tx.send(Event::Busy(false));
+    });
+}
+
+pub fn list_versions(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    snapshots: bool,
+    jobs: usize,
+) {
+    rt.spawn(async move {
+        let launcher = match Launcher::new(root.root(), jobs) {
+            Ok(launcher) => launcher,
+            Err(error) => return fail(&tx, error),
+        };
+        match launcher.list_versions(snapshots, false).await {
+            Ok(versions) => {
+                let _ = tx.send(Event::Versions(versions));
+            }
+            Err(error) => fail(&tx, error),
+        }
+    });
+}
+
+fn fail(tx: &UnboundedSender<Event>, error: anyhow::Error) {
+    let _ = tx.send(Event::Error(format!("{error:#}")));
+    let _ = tx.send(Event::Busy(false));
 }

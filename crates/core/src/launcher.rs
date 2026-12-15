@@ -96,6 +96,11 @@ impl Launcher {
         self.root.logs_dir()
     }
 
+    /// Log file for a build (also used by GUIs to tail the game output).
+    pub fn log_path(&self, instance: &str) -> PathBuf {
+        self.root.logs_dir().join(format!("{instance}.log"))
+    }
+
     pub async fn plan(&self, version_id: &str, with_assets: bool) -> Result<InstallPlan> {
         InstallPlan::build(&self.client, &self.root, version_id, with_assets).await
     }
@@ -222,10 +227,7 @@ impl Launcher {
         extract_natives(&plan.natives_dir, &plan.natives)?;
         warn_if_narrator_unavailable(&plan.version);
 
-        let log = self
-            .root
-            .logs_dir()
-            .join(format!("{}.log", plan.version.id));
+        let log = self.log_path(instance);
         launch(&command, &log).await
     }
 }

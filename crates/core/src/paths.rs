@@ -1,8 +1,12 @@
 use std::path::{Path, PathBuf};
 
 /// `$XDG_DATA_HOME/runa` (usually `~/.local/share/runa`).
+///
+/// `RUNA_DATA` (or the GUI-friendly alias `RUNA_ROOT`) overrides the XDG base.
+/// Every build lives in `<data root>/instances/<name>/`, so the folder name
+/// makes it obvious the data belongs to Runa and stays per-user.
 pub fn data_root() -> PathBuf {
-    if let Some(path) = std::env::var_os("RUNA_DATA") {
+    if let Some(path) = std::env::var_os("RUNA_DATA").or_else(|| std::env::var_os("RUNA_ROOT")) {
         return PathBuf::from(path);
     }
     let base = std::env::var_os("XDG_DATA_HOME")
