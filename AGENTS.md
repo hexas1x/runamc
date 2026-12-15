@@ -218,6 +218,11 @@ cargo run -p runa-cli -- info # запуск из исходников
 - Classpath: порядок важен; для NeoForge — module path.
 - Пути с пробелами/кириллицей; Windows-разделители закладывать сразу.
 - Докачка: проверять SHA1, не доверять размеру файла.
+- Narrator (legacy, Linux): `text2speech` native `libfliteWrapper.so` линкуется
+  к системному `flite` (`libflite.so.1` + голоса). Без него озвучки нет; лаунчер
+  печатает предупреждение (`launch::warn_if_narrator_unavailable`).
+  **Отложено:** вендорить 4 `.so` (~4.9 МБ) в `assets/flite/linux-x86_64/` +
+  `LICENSE` и добавлять путь в `LD_LIBRARY_PATH`/`jna.library.path`.
 
 ## 12. Окружение
 

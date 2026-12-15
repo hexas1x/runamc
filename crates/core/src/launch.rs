@@ -113,3 +113,44 @@ where
     }
     Ok(())
 }
+
+/// Warn when the version bundles the legacy narrator native but the system
+/// lacks `flite` — without it the in-game narrator is completely silent.
+pub fn warn_if_narrator_unavailable(natives: &[NativeJar]) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+
+    let uses_narrator = natives
+        .iter()
+        .any(|native| native.path.to_string_lossy().contains("text2speech"));
+    if !uses_narrator || flite_available() {
+        return;
+    }
+
+    eprintln!(
+        "warning: system flite (libflite.so.1) not found — the in-game narrator \
+         will be silent."
+    );
+    eprintln!(
+        "         install it: Arch: sudo pacman -S flite | Debian/Ubuntu: \
+         sudo apt install flite"
+    );
+}
+
+fn flite_available() -> bool {
+    if let Ok(output) = std::process::Command::new("ldconfig").arg("-p").output()
+        && String::from_utf8_lossy(&output.stdout).contains("libflite.so.1")
+    {
+        return true;
+    }
+
+    [
+        "/usr/lib/libflite.so.1",
+        "/usr/lib64/libflite.so.1",
+        "/usr/lib/x86_64-linux-gnu/libflite.so.1",
+        "/lib/libflite.so.1",
+    ]
+    .iter()
+    .any(|path| std::path::Path::new(path).exists())
+}

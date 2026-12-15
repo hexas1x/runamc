@@ -12,7 +12,7 @@ use runa_core::download::DownloadTask;
 use runa_core::http;
 use runa_core::install::InstallPlan;
 use runa_core::java::ensure_runtime;
-use runa_core::launch::{extract_natives, launch};
+use runa_core::launch::{extract_natives, launch, warn_if_narrator_unavailable};
 use runa_core::meta::library::Library;
 use runa_core::meta::manifest::VersionManifest;
 use runa_core::meta::rules::{Env, Features};
@@ -285,6 +285,7 @@ async fn run_launch(
     let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
     tokio::fs::create_dir_all(&instance_dir).await?;
     extract_natives(&plan.natives_dir, &plan.natives)?;
+    warn_if_narrator_unavailable(&plan.natives);
 
     let command = prepare_command(&plan, &paths, java, &user)?;
 
