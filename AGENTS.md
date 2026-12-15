@@ -45,6 +45,8 @@ runa/
 ├── build.sh                # сборка → dist/runa
 ├── test.sh                 # fmt + clippy + tests
 ├── install.sh              # установка dist/runa + dist/runa-gui → ~/.local
+├── scripts/
+│   └── install.sh          # standalone-установка CLI из GitHub release (curl | sh)
 ├── README.md               # публичный README (RU + EN, якоря #ru/#en)
 ├── AGENTS.md               # этот файл
 ├── LICENSE                 # полный текст GNU GPL v3
@@ -246,6 +248,8 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 ./build.sh --gui              # + GUI → dist/runa-gui (Qt 6, cxx-qt)
 ./install.sh                  # установить dist/runa + dist/runa-gui в ~/.local
 ./install.sh --uninstall      # удалить установленные файлы
+./scripts/install.sh          # скачать CLI из GitHub release и поставить в ~/.local
+curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
 cargo run -p runa-cli -- info # запуск из исходников
 (cd gui && cargo build --release)  # только GUI
 ./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных

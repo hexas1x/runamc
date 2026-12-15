@@ -11,6 +11,16 @@ Runa запускает ванильный Minecraft и NeoForge без онла
 
 Сейчас работает CLI: ваниль, NeoForge, сборки и моды с Modrinth. GUI на Qt 6 / QML лежит в `gui/`, но пока сырой. Fabric и Forge ещё не поддерживаются.
 
+### Установка
+
+Готовый CLI-бинарник из последнего релиза:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
+```
+
+Версию и каталог можно задать: `--version v0.1.2`, `--prefix /usr/local`, удалить — `--uninstall`.
+
 ### Сборка
 
 Нужен Rust stable.
@@ -51,6 +61,16 @@ GPL-3.0-or-later. Проект не связан с Mojang или Microsoft; ф�
 Runa runs vanilla Minecraft and NeoForge offline. Enter a username and it downloads the version, libraries, assets and Java from official Mojang and NeoForge servers.
 
 The CLI currently supports vanilla, NeoForge, per-build folders and Modrinth mods. The Qt 6 / QML GUI in `gui/` is an early work in progress. Fabric and Forge are not supported yet.
+
+### Install
+
+Prebuilt CLI binary from the latest release:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
+```
+
+Options: `--version v0.1.2`, `--prefix /usr/local`, `--uninstall`.
 
 ### Build
 
