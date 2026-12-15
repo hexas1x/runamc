@@ -9,7 +9,9 @@ Runa — независимый **оффлайн-лаунчер Minecraft** бе
 Пользователь вводит имя → получает оффлайн-UUID → лаунчер качает версию с
 серверов Mojang и запускает игру.
 
-- Стек: **Rust** (workspace: `runa-core` + `runa-cli`), позже **Tauri** для GUI.
+- Стек: **Rust** (workspace: `runa-core` + `runa-cli`). **GUI — отдельный
+  опциональный продукт** (Tauri), ссылается на `runa-core` как на библиотеку и
+  ставится отдельно; в core/CLI Tauri не попадает.
 - Стратегия: **сначала CLI-ядро**, GUI надевается сверху после отладки запуска.
 - Загрузчики: **NeoForge** (M1), Fabric/Forge — позже. Ваниль — база.
 - Платформа разработки: Arch Linux, x86_64, Rust 1.100, **Java не установлена**.
@@ -30,6 +32,8 @@ Runa — независимый **оффлайн-лаунчер Minecraft** бе
 - Работать только внутри `/home/hexas1x/lichnoe/projects/runa`.
 - Лицензия: **GPL-3.0-or-later** (copyleft: закрытые форки запрещены). При любой
   смене лицензии обновить `Cargo.toml`, `README.md`, `LICENSE` и этот раздел.
+- GUI — отдельный продукт: `runa-core`/`runa-cli` не зависят от Tauri и
+  GUI-крейтов. GUI линкует `runa-core`; CLI по возможности отдаёт `--json`.
 
 ## 3. Структура (file map)
 
@@ -55,7 +59,7 @@ runa/
 │   └── cli/                # runa-cli → бинарь `runa`
 │       ├── Cargo.toml
 │       └── src/main.rs     # clap-каркас, подкоманда info
-└── src-tauri/              # (позже) GUI на Tauri
+└── (gui/ — отдельный проект/репозиторий, не член workspace)
 ```
 
 ### Модули `runa-core` (по мере M1)
@@ -214,7 +218,8 @@ cargo run -p runa-cli -- info # запуск из исходников
 - [x] **M2 — NeoForge**: резолв, headless-install, мерж `inheritsFrom` с дедупом
       по `group:artifact[:classifier]` (loader важнее), запуск `neoforgeclient`.
       Проверено на 1.21.4 / NeoForge 21.4.161 (дошло до `Setting user`).
-- [ ] **M3 — Tauri GUI**: инстансы, прогресс, лог-вьюер.
+- [ ] **M3 — GUI (опционально, отдельный проект)**: Tauri-обёртка над
+      `runa-core`; ставится отдельно, сборка `runa` её не тянет.
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
 
 ## 11. Ловушки (чеклист)

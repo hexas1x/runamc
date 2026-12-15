@@ -18,11 +18,11 @@
 - NeoForge (позже — Fabric и Forge)
 - Полностью оффлайн-работа после первой загрузки версии
 - Автоматическая загрузка Java (JRE) нужной версии
-- CLI-ядро, позже — GUI на Tauri
+- Чистый консольный лаунчер; GUI — отдельная опциональная обёртка
 
 ### Статус
 
-Ранняя стадия: CLI запускает ваниль и NeoForge — скачивание версии, автоскачивание Java, установка загрузчика и запуск игры. GUI и Fabric/Forge — впереди.
+Ранняя стадия: CLI запускает ваниль и NeoForge — скачивание версии, автоскачивание Java, установка загрузчика и запуск игры. Fabric/Forge — впереди. GUI — отдельная опциональная обёртка, в `runa` не входит.
 
 ### Сборка
 
@@ -71,11 +71,11 @@ Microsoft; файлы игры не распространяются.
 - NeoForge (Fabric and Forge later)
 - Fully offline after the first version download
 - Automatic Java (JRE) download for the required version
-- CLI core, Tauri GUI later
+- Pure console launcher; the GUI is a separate optional wrapper
 
 ### Status
 
-Early stage: the CLI launches vanilla and NeoForge — version download, automatic Java setup, loader install and launching the game. GUI and Fabric/Forge are next.
+Early stage: the CLI launches vanilla and NeoForge — version download, automatic Java setup, loader install and launching the game. Fabric/Forge are next. The GUI is a separate optional wrapper, not part of `runa`.
 
 ### Build
 
