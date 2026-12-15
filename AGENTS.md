@@ -84,6 +84,9 @@ src/
 │   ├── version.rs  [x] version.json: libraries, arguments, assetIndex, javaVersion
 │   ├── rules.rs    [x] evaluation rules (os/arch/features)
 │   └── library.rs  [x] maven-координаты, natives, classifiers
+├── config.rs       [x] общий конфиг CLI+GUI в $XDG_CONFIG_HOME/runa/config.json
+├── instance.rs     [x] сборки: CRUD, папка сборки, план ваниль/NeoForge
+├── mods.rs         [x] Modrinth: поиск, установка по slug, список/удаление
 ├── download.rs     [x] DownloadTask + SHA1/докачка/параллельность
 ├── assets.rs       [x] asset index + objects
 ├── java.rs         [x] Mojang java-runtime: выбор, скачивание, распаковка
@@ -95,14 +98,33 @@ src/
     └── neoforge.rs [x] резолв версии, установка, мерж inheritsFrom
 ```
 
-CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`,
-`runa inspect <version>`, `runa install <version> [--root DIR] [--no-assets]
-[--jobs N] [--dry-run]`, `runa launch <version> [--user NAME] [--root DIR]
-[--jobs N] [--no-assets] [--dry-run]`, `runa neoforge <mc> [--loader V]
-[--user NAME] [--root DIR] [--jobs N] [--no-assets] [--dry-run]`. Паипы
-(`| head`) не роняют процесс — `BrokenPipe` проглатывается. `versions` и
-`inspect` поддерживают `--json`. GUI интегрируется через
-`runa_core::launcher::Launcher` (линковка библиотеки, не CLI-запросы).
+CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest] [--json]`,
+`runa inspect <version> [--json]`, `runa install <version> [--root DIR]
+[--no-assets] [--jobs N] [--dry-run]`, `runa launch <version> [--user NAME]
+[--root DIR] [--jobs N] [--no-assets] [--dry-run]`, `runa neoforge <mc>
+[--loader V] [--user NAME] [--root DIR] [--jobs N] [--no-assets] [--dry-run]`.
+Паипы (`| head`) не роняют процесс — `BrokenPipe` проглатывается.
+
+**Конфиг (общий для CLI и GUI):** `$XDG_CONFIG_HOME/runa/config.json`
+(`~/.config/runa/config.json`), ключи `root, user, memoryMb, width, height,
+jobs, withAssets, snapshots`. CLI: `runa config [--json]`,
+`runa config set <key> <value>`, `runa config path`. `--root`/`--user` у
+команд — разовые переопределения конфига.
+
+**Данные:** `$XDG_DATA_HOME/runa` (`~/.local/share/runa`), переопределяется
+`root` в конфиге или `--root`. Внутри: `versions/`, `libraries/`, `assets/`,
+`runtime/`, `logs/`, `instances/<имя сборки>/`.
+
+**Сборки (Prism-style):** `runa instance list|new|info|remove|launch|mods`,
+`runa instance new <name> --version <mc> [--loader vanilla|neoforge]
+[--loader-version V]`, `runa instance mods <name> list|search <q>|add <slug>|
+remove <file>`, `runa instance launch <name> [--user] [--no-assets] [--dry-run]`.
+Папка сборки `instances/<name>/` — это и есть game dir: `mods/`, `saves/`,
+`config/`, `shaderpacks/` и т.д. Метаданные — `runa-instance.json` (name,
+version, loader, loaderVersion). Миры/моды удаляются вместе со сборкой.
+Моды качаются с Modrinth API v2 (`api.modrinth.com`) с проверкой SHA1.
+GUI интегрируется через `runa_core::launcher::Launcher` / `instance` /
+`mods` (линковка библиотеки, не CLI-запросы).
 
 ## 4. Пайплайн установки и запуска (ваниль)
 
@@ -251,6 +273,10 @@ cargo run -p runa-cli -- info # запуск из исходников
       **Текущий GUI — прототип**, не финал: иконки, i18n и полноценные
       инстансы сознательно отложены до ремейка (M5).
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
+  - [x] XDG-пути + общий конфиг CLI/GUI (`~/.config/runa/config.json`)
+  - [x] сборки (`instance.rs`): папка на сборку, лоадер, запуск
+  - [x] моды с Modrinth (`mods.rs` + `runa instance mods ...`)
+  - [ ] Fabric/Forge, импорт `.minecraft`, portable-режим
 - [ ] **M5 — крупный ремейк GUI**: новая архитектура интерфейса поверх
       `runa-core` (инстансы, профили, моды, i18n, иконки, тема, анимации).
       Текущий `gui/` считается черновиком: его QML и часть backend-слоя

@@ -8,9 +8,11 @@ use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
 use runa_core::auth::offline::OfflineAccount;
 use runa_core::command::{LaunchCommand, LaunchOptions};
+use runa_core::config::Config;
 use runa_core::download::DownloadTask;
 use runa_core::http;
 use runa_core::install::InstallPlan;
+use runa_core::instance::{Instance, Loader};
 use runa_core::java::ensure_runtime;
 use runa_core::launch::{extract_natives, launch, warn_if_narrator_unavailable};
 use runa_core::loader::neoforge;
@@ -59,9 +61,9 @@ enum Command {
     Install {
         /// Minecraft version id (e.g. 1.21.4)
         version: String,
-        /// Root directory for game data
-        #[arg(long, default_value = ".runa")]
-        root: PathBuf,
+        /// Data directory (default: $XDG_DATA_HOME/runa)
+        #[arg(long)]
+        root: Option<PathBuf>,
         /// Skip asset downloads
         #[arg(long)]
         no_assets: bool,
@@ -76,12 +78,12 @@ enum Command {
     Launch {
         /// Minecraft version id (e.g. 1.21.4)
         version: String,
-        /// Offline username
-        #[arg(long, default_value = "Player")]
-        user: String,
-        /// Root directory for game data
-        #[arg(long, default_value = ".runa")]
-        root: PathBuf,
+        /// Offline username (default from config)
+        #[arg(long)]
+        user: Option<String>,
+        /// Data directory (default: $XDG_DATA_HOME/runa)
+        #[arg(long)]
+        root: Option<PathBuf>,
         /// Number of parallel downloads
         #[arg(long, default_value_t = 8)]
         jobs: usize,
@@ -99,12 +101,12 @@ enum Command {
         /// NeoForge loader version (auto-detected if omitted)
         #[arg(long)]
         loader: Option<String>,
-        /// Offline username
-        #[arg(long, default_value = "Player")]
-        user: String,
-        /// Root directory for game data
-        #[arg(long, default_value = ".runa")]
-        root: PathBuf,
+        /// Offline username (default from config)
+        #[arg(long)]
+        user: Option<String>,
+        /// Data directory (default: $XDG_DATA_HOME/runa)
+        #[arg(long)]
+        root: Option<PathBuf>,
         /// Number of parallel downloads
         #[arg(long, default_value_t = 8)]
         jobs: usize,
@@ -115,6 +117,103 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Show or change launcher settings (~/.config/runa/config.json)
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage builds (instances): one game folder per build
+    Instance {
+        #[command(subcommand)]
+        action: InstanceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Set a value, e.g. `runa config set user Steve`
+    Set { key: String, value: String },
+    /// Print the config file path
+    Path,
+}
+
+#[derive(Subcommand)]
+enum InstanceAction {
+    /// List builds
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a build
+    New {
+        /// Build name (folder name)
+        name: String,
+        /// Minecraft version id (e.g. 1.21.4)
+        #[arg(long)]
+        version: String,
+        /// Loader: vanilla or neoforge
+        #[arg(long, default_value = "vanilla")]
+        loader: String,
+        /// Pin a specific NeoForge version
+        #[arg(long)]
+        loader_version: Option<String>,
+    },
+    /// Show build details
+    Info {
+        name: String,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a build with its worlds, mods and configs
+    Remove {
+        name: String,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Manage mods of a build (Modrinth)
+    Mods {
+        name: String,
+        #[command(subcommand)]
+        action: ModsAction,
+    },
+    /// Install (if needed) and launch a build
+    Launch {
+        name: String,
+        /// Offline username (default from config)
+        #[arg(long)]
+        user: Option<String>,
+        /// Skip asset downloads
+        #[arg(long)]
+        no_assets: bool,
+        /// Number of parallel downloads
+        #[arg(long)]
+        jobs: Option<usize>,
+        /// Print the Java command instead of launching
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModsAction {
+    /// List installed mod jars
+    List,
+    /// Search Modrinth for this build's version and loader
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Download a mod by project slug (e.g. `jei`) into mods/
+    Add { project: String },
+    /// Delete a mod jar by file name
+    Remove { file: String },
 }
 
 #[tokio::main]
@@ -154,6 +253,8 @@ async fn main() -> Result<()> {
             no_assets,
             dry_run,
         } => run_neoforge(mc, loader, user, root, jobs, no_assets, dry_run).await?,
+        Command::Config { action, json } => config_cmd(action, json)?,
+        Command::Instance { action } => instance_cmd(action).await?,
     }
 
     Ok(())
@@ -308,13 +409,13 @@ async fn inspect(version_id: &str, json: bool) -> Result<()> {
 
 async fn run_install(
     version: String,
-    root: PathBuf,
+    root: Option<PathBuf>,
     no_assets: bool,
     jobs: usize,
     dry_run: bool,
 ) -> Result<()> {
     let client = http::client()?;
-    let paths = RootPaths::new(root.clone());
+    let paths = resolve_root(root);
     let plan = InstallPlan::build(&client, &paths, &version, !no_assets).await?;
 
     let total: u64 = plan.tasks.iter().filter_map(|task| task.size).sum();
@@ -337,20 +438,25 @@ async fn run_install(
     }
 
     install_with_progress(&client, &plan, jobs).await?;
-    println!("installed {} into {}", plan.version.id, root.display());
+    println!(
+        "installed {} into {}",
+        plan.version.id,
+        paths.root().display()
+    );
     Ok(())
 }
 
 async fn run_launch(
     version: String,
-    user: String,
-    root: PathBuf,
+    user: Option<String>,
+    root: Option<PathBuf>,
     jobs: usize,
     no_assets: bool,
     dry_run: bool,
 ) -> Result<()> {
     let client = http::client()?;
-    let paths = RootPaths::new(root);
+    let paths = resolve_root(root);
+    let user = resolve_user(user);
     let plan = InstallPlan::build(&client, &paths, &version, !no_assets).await?;
     let java = ensure_runtime(&client, &paths, &plan.version, jobs).await?;
     let instance_dir = paths.instance_dir(&format!("vanilla-{}", plan.version.id));
@@ -390,6 +496,18 @@ fn prepare_command(
     user: &str,
     instance_dir: PathBuf,
 ) -> Result<LaunchCommand> {
+    let settings = runa_core::launcher::LaunchSettings::default();
+    prepare_command_with(plan, paths, java, user, instance_dir, &settings)
+}
+
+fn prepare_command_with(
+    plan: &InstallPlan,
+    paths: &RootPaths,
+    java: PathBuf,
+    user: &str,
+    instance_dir: PathBuf,
+    settings: &runa_core::launcher::LaunchSettings,
+) -> Result<LaunchCommand> {
     let account = OfflineAccount::new(user);
     let assets_index = plan
         .version
@@ -400,6 +518,16 @@ fn prepare_command(
 
     let mut classpath = plan.classpath.clone();
     classpath.push(plan.client_jar.clone());
+
+    let mut features = Features::none();
+    if settings.resolution.is_some() {
+        features.set("has_custom_resolution", true);
+    }
+    let mut jvm_args = Vec::new();
+    if settings.memory_mb > 0 {
+        jvm_args.push(format!("-Xmx{}M", settings.memory_mb));
+    }
+    jvm_args.extend(settings.extra_jvm_args.iter().cloned());
 
     let options = LaunchOptions {
         java,
@@ -412,9 +540,9 @@ fn prepare_command(
         classpath,
         natives_dir: plan.natives_dir.clone(),
         assets_index,
-        features: Features::none(),
-        resolution: None,
-        jvm_args: Vec::new(),
+        features,
+        resolution: settings.resolution,
+        jvm_args,
     };
 
     LaunchCommand::build(&options)
@@ -423,14 +551,15 @@ fn prepare_command(
 async fn run_neoforge(
     mc: String,
     loader: Option<String>,
-    user: String,
-    root: PathBuf,
+    user: Option<String>,
+    root: Option<PathBuf>,
     jobs: usize,
     no_assets: bool,
     dry_run: bool,
 ) -> Result<()> {
     let client = http::client()?;
-    let paths = RootPaths::new(root);
+    let paths = resolve_root(root);
+    let user = resolve_user(user);
 
     let (loader, version_id) =
         neoforge::install_stack(&client, &paths, &mc, loader.as_deref(), !no_assets, jobs).await?;
@@ -516,4 +645,212 @@ fn ignore_broken_pipe(err: io::Error) -> io::Result<()> {
     } else {
         Err(err)
     }
+}
+
+fn resolve_root(root: Option<PathBuf>) -> RootPaths {
+    RootPaths::new(root.unwrap_or_else(|| Config::load().data_root()))
+}
+
+fn resolve_user(user: Option<String>) -> String {
+    user.unwrap_or_else(|| Config::load().user)
+}
+
+fn config_cmd(action: Option<ConfigAction>, json: bool) -> Result<()> {
+    let mut config = Config::load();
+
+    match action {
+        None => {
+            if json {
+                let map: std::collections::BTreeMap<_, _> = config.rows().into_iter().collect();
+                print_json(&serde_json::json!(map))?;
+            } else {
+                println!("config: {}", runa_core::paths::config_file().display());
+                for (key, value) in config.rows() {
+                    println!("  {key:<12} {value}");
+                }
+            }
+        }
+        Some(ConfigAction::Path) => println!("{}", runa_core::paths::config_file().display()),
+        Some(ConfigAction::Set { key, value }) => {
+            config.set(&key, &value)?;
+            config.save()?;
+            println!("{key} = {value}");
+        }
+    }
+
+    Ok(())
+}
+
+async fn instance_cmd(action: InstanceAction) -> Result<()> {
+    let config = Config::load();
+    let paths = RootPaths::new(config.data_root());
+
+    match action {
+        InstanceAction::List { json } => {
+            let builds = Instance::list(&paths)?;
+            if json {
+                print_json(&serde_json::json!(builds))?;
+            } else if builds.is_empty() {
+                println!(
+                    "no builds yet — create one with: runa instance new <name> --version <mc>"
+                );
+            } else {
+                for build in builds {
+                    let loader = match build.loader {
+                        Loader::Vanilla => "vanilla".to_string(),
+                        Loader::NeoForge => match &build.loader_version {
+                            Some(version) => format!("neoforge {version}"),
+                            None => "neoforge".to_string(),
+                        },
+                    };
+                    println!("{:<24} {:<12} {}", build.name, build.version, loader);
+                }
+            }
+        }
+        InstanceAction::New {
+            name,
+            version,
+            loader,
+            loader_version,
+        } => {
+            let loader = Loader::parse(&loader)?;
+            let mut build = Instance::create(&paths, &name, &version, loader)?;
+            if let Some(loader_version) = loader_version {
+                if loader != Loader::NeoForge {
+                    anyhow::bail!("--loader-version only applies to neoforge builds");
+                }
+                build.loader_version = Some(loader_version);
+                build.save(&paths)?;
+            }
+            println!(
+                "created build {name} ({version}, {}) at {}",
+                build.loader.as_str(),
+                build.dir(&paths).display()
+            );
+        }
+        InstanceAction::Info { name, json } => {
+            let build = Instance::load(&paths, &name)?;
+            if json {
+                print_json(&serde_json::json!(build))?;
+            } else {
+                println!("build:    {}", build.name);
+                println!("version:  {}", build.version);
+                println!("loader:   {}", build.loader.as_str());
+                if let Some(loader) = &build.loader_version {
+                    println!("loader v: {loader}");
+                }
+                println!("folder:   {}", build.dir(&paths).display());
+                println!("mods:     {}", build.mods_dir(&paths).display());
+            }
+        }
+        InstanceAction::Remove { name, yes } => {
+            if !yes {
+                anyhow::bail!("refusing to delete {name} without --yes (worlds and mods are lost)");
+            }
+            Instance::remove(&paths, &name)?;
+            println!("removed build {name}");
+        }
+        InstanceAction::Mods { name, action } => {
+            let build = Instance::load(&paths, &name)?;
+            let client = http::client()?;
+            match action {
+                ModsAction::List => {
+                    let mods = runa_core::mods::list(&paths, &build)?;
+                    if mods.is_empty() {
+                        println!("no mods in {name}");
+                    } else {
+                        for file in mods {
+                            println!("{file}");
+                        }
+                    }
+                }
+                ModsAction::Search { query, limit } => {
+                    let hits = runa_core::mods::search(
+                        &client,
+                        &query,
+                        &build.version,
+                        build.loader,
+                        limit,
+                    )
+                    .await?;
+                    if hits.is_empty() {
+                        println!("nothing found for \"{query}\"");
+                    }
+                    for hit in hits {
+                        println!(
+                            "{:<28} {:>10}  {}",
+                            hit.slug,
+                            hit.downloads,
+                            hit.description.lines().next().unwrap_or("")
+                        );
+                    }
+                }
+                ModsAction::Add { project } => {
+                    let installed =
+                        runa_core::mods::install(&client, &paths, &build, &project).await?;
+                    println!(
+                        "added {} {} -> {}",
+                        installed.name,
+                        installed.version,
+                        installed.path.display()
+                    );
+                }
+                ModsAction::Remove { file } => {
+                    runa_core::mods::remove(&paths, &build, &file)?;
+                    println!("removed {file}");
+                }
+            }
+        }
+        InstanceAction::Launch {
+            name,
+            user,
+            no_assets,
+            jobs,
+            dry_run,
+        } => {
+            let mut build = Instance::load(&paths, &name)?;
+            let user = resolve_user(user);
+            let jobs = jobs.unwrap_or(config.jobs);
+            let with_assets = !no_assets && config.with_assets;
+
+            let client = http::client()?;
+            let plan = build.plan(&client, &paths, with_assets, jobs).await?;
+            let java = ensure_runtime(&client, &paths, &plan.version, jobs).await?;
+            let instance_dir = build.dir(&paths);
+
+            let settings = runa_core::launcher::LaunchSettings {
+                memory_mb: config.memory_mb,
+                resolution: Some((config.width, config.height)),
+                extra_jvm_args: Vec::new(),
+            };
+
+            if dry_run {
+                let command =
+                    prepare_command_with(&plan, &paths, java, &user, instance_dir, &settings)?;
+                let lines = std::iter::once(command.program.display().to_string())
+                    .chain(command.args.iter().cloned());
+                print_lines(lines)?;
+                return Ok(());
+            }
+
+            install_with_progress(&client, &plan, jobs).await?;
+            tokio::fs::create_dir_all(&instance_dir).await?;
+            extract_natives(&plan.natives_dir, &plan.natives)?;
+            warn_if_narrator_unavailable(&plan.version);
+
+            let command =
+                prepare_command_with(&plan, &paths, java, &user, instance_dir.clone(), &settings)?;
+
+            println!(
+                "launching build {name} ({}) into {}",
+                build.resolved_version(),
+                instance_dir.display()
+            );
+            let log = paths.logs_dir().join(format!("{name}.log"));
+            let code = launch(&command, &log).await?;
+            println!("Minecraft exited with code {code}");
+        }
+    }
+
+    Ok(())
 }

@@ -6,14 +6,17 @@
 pub mod assets;
 pub mod auth;
 pub mod command;
+pub mod config;
 pub mod download;
 pub mod http;
 pub mod install;
+pub mod instance;
 pub mod java;
 pub mod launch;
 pub mod launcher;
 pub mod loader;
 pub mod meta;
+pub mod mods;
 pub mod paths;
 
 /// Launcher engine version.

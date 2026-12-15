@@ -1,0 +1,153 @@
+//! Shared settings for the CLI and the GUI, stored in `~/.config/runa`.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::paths;
+
+/// Default offline username when nothing is configured.
+pub const DEFAULT_USER: &str = "Player";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+    /// Data root (libraries, assets, versions, instances).
+    pub root: Option<String>,
+    pub user: String,
+    /// `-Xmx` in MiB; `0` keeps the JVM default.
+    pub memory_mb: u32,
+    pub width: u32,
+    pub height: u32,
+    pub jobs: usize,
+    pub with_assets: bool,
+    pub snapshots: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            root: None,
+            user: DEFAULT_USER.to_string(),
+            memory_mb: 4096,
+            width: 854,
+            height: 480,
+            jobs: 8,
+            with_assets: true,
+            snapshots: false,
+        }
+    }
+}
+
+impl Config {
+    /// Read the config, falling back to defaults when the file is absent.
+    pub fn load() -> Self {
+        std::fs::read_to_string(paths::config_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = paths::config_file();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
+        }
+        let text = serde_json::to_string_pretty(self).context("serialize config")?;
+        std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))
+    }
+
+    /// Data root: config override or the XDG default.
+    pub fn data_root(&self) -> PathBuf {
+        self.root
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(paths::data_root)
+    }
+
+    /// `key=value` setter used by `runa config set`.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        match key {
+            "root" => {
+                self.root = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.into())
+                }
+            }
+            "user" => {
+                if value.trim().is_empty() {
+                    anyhow::bail!("user must not be empty");
+                }
+                self.user = value.trim().to_string();
+            }
+            "memory" | "memory_mb" | "memoryMb" => self.memory_mb = parse(value, "memory")?,
+            "width" => self.width = parse(value, "width")?,
+            "height" => self.height = parse(value, "height")?,
+            "jobs" => self.jobs = parse::<usize>(value, "jobs")?.max(1),
+            "assets" | "with_assets" | "withAssets" => self.with_assets = parse_bool(value)?,
+            "snapshots" => self.snapshots = parse_bool(value)?,
+            other => anyhow::bail!("unknown setting: {other}"),
+        }
+        Ok(())
+    }
+
+    /// Human-readable `key = value` pairs for `runa config`.
+    pub fn rows(&self) -> Vec<(String, String)> {
+        vec![
+            ("root".into(), self.data_root().display().to_string()),
+            ("user".into(), self.user.clone()),
+            ("memoryMb".into(), self.memory_mb.to_string()),
+            ("width".into(), self.width.to_string()),
+            ("height".into(), self.height.to_string()),
+            ("jobs".into(), self.jobs.to_string()),
+            ("withAssets".into(), self.with_assets.to_string()),
+            ("snapshots".into(), self.snapshots.to_string()),
+        ]
+    }
+}
+
+fn parse<T: std::str::FromStr>(value: &str, name: &str) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    value
+        .trim()
+        .parse()
+        .map_err(|error| anyhow::anyhow!("invalid {name}: {error}"))
+}
+
+fn parse_bool(value: &str) -> Result<bool> {
+    match value.trim() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => anyhow::bail!("invalid boolean: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sets_known_keys() {
+        let mut config = Config::default();
+        config.set("user", "Steve").unwrap();
+        config.set("memory", "8192").unwrap();
+        config.set("assets", "false").unwrap();
+        assert_eq!(config.user, "Steve");
+        assert_eq!(config.memory_mb, 8192);
+        assert!(!config.with_assets);
+        assert!(config.set("nope", "1").is_err());
+    }
+
+    #[test]
+    fn default_is_sane() {
+        let config = Config::default();
+        assert_eq!(config.user, DEFAULT_USER);
+        assert!(config.with_assets);
+        assert!(config.data_root().ends_with("runa"));
+    }
+}

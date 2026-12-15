@@ -44,6 +44,24 @@ GUI — отдельный крейт `gui/` на Qt 6 + QML (cxx-qt). Он ли
 В интерфейсе есть память (`-Xmx`), разрешение окна, переключатель NeoForge и
 путь инстанса; настройки сохраняются в `$XDG_CONFIG_HOME/runa/gui.json`.
 
+### Сборки и настройки
+
+Конфиг общий для CLI и GUI: `~/.config/runa/config.json`
+(`runa config set user Steve`, `runa config set memory 8192`). Данные —
+в `~/.local/share/runa` (переопределяется `root` в конфиге).
+
+Сборка — как в Prism/MultiMC: своё имя, версия, лоадер (`vanilla` или
+`neoforge`) и собственная папка `instances/<имя>/` со всеми мирами, модами,
+конфигами и шейдерами.
+
+```bash
+runa instance new "Моя сборка" --version 1.21.4 --loader neoforge
+runa instance list
+runa instance mods "Моя сборка" search jei
+runa instance mods "Моя сборка" add jei
+runa instance launch "Моя сборка"
+```
+
 ### Запуск
 
 ```bash
@@ -105,6 +123,24 @@ The GUI lives in `gui/` and uses Qt 6 + QML through cxx-qt. It links
 
 The window exposes memory (`-Xmx`), window size, a NeoForge switch and the
 instance path; settings are stored in `$XDG_CONFIG_HOME/runa/gui.json`.
+
+### Builds and settings
+
+One config for CLI and GUI: `~/.config/runa/config.json`
+(`runa config set user Steve`, `runa config set memory 8192`). Data lives in
+`~/.local/share/runa` (override with `root` in the config).
+
+A build works like Prism/MultiMC: name, Minecraft version, loader (`vanilla` or
+`neoforge`) and its own folder `instances/<name>/` holding worlds, mods,
+configs and shaders.
+
+```bash
+runa instance new "My Pack" --version 1.21.4 --loader neoforge
+runa instance list
+runa instance mods "My Pack" search jei
+runa instance mods "My Pack" add jei
+runa instance launch "My Pack"
+```
 
 ### Run
 

@@ -1,5 +1,34 @@
 use std::path::{Path, PathBuf};
 
+/// `$XDG_DATA_HOME/runa` (usually `~/.local/share/runa`).
+pub fn data_root() -> PathBuf {
+    if let Some(path) = std::env::var_os("RUNA_DATA") {
+        return PathBuf::from(path);
+    }
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("runa")
+}
+
+/// `$XDG_CONFIG_HOME/runa` (usually `~/.config/runa`).
+pub fn config_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("RUNA_CONFIG") {
+        return PathBuf::from(path);
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("runa")
+}
+
+/// Default config file: `$XDG_CONFIG_HOME/runa/config.json`.
+pub fn config_file() -> PathBuf {
+    config_dir().join("config.json")
+}
+
 /// Layout of the launcher's data directory (the "root").
 #[derive(Debug, Clone)]
 pub struct RootPaths {
