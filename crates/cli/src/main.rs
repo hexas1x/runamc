@@ -245,8 +245,12 @@ async fn main() -> Result<()> {
     }
     let args = expand_short_args(raw_args)?;
     let cli = Cli::parse_from(std::iter::once("runa".to_string()).chain(args));
+    let Some(command) = cli.command else {
+        help_cmd(&[])?;
+        return Ok(());
+    };
 
-    match cli.command.unwrap_or(Command::Info) {
+    match command {
         Command::Info => info()?,
         Command::Versions {
             snapshots,
