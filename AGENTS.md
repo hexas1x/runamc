@@ -10,8 +10,9 @@ Runa — независимый **оффлайн-лаунчер Minecraft** бе
 серверов Mojang и запускает игру.
 
 - Стек: **Rust** (workspace: `runa-core` + `runa-cli`). **GUI — отдельный
-  опциональный продукт** (Tauri), ссылается на `runa-core` как на библиотеку и
-  ставится отдельно; в core/CLI Tauri не попадает.
+  опциональный продукт**: крейт `gui/` (cxx-qt + QML/Qt 6), линкует
+  `runa-core` как библиотеку и ставится отдельно; в core/CLI Qt не попадает.
+  Tauri/webkit **не используем** — слишком тяжёлые зависимости.
 - Стратегия: **сначала CLI-ядро**, GUI надевается сверху после отладки запуска.
 - Загрузчики: **NeoForge** (M1), Fabric/Forge — позже. Ваниль — база.
 - Платформа разработки: Arch Linux, x86_64, Rust 1.100, **Java не установлена**.
@@ -56,11 +57,16 @@ runa/
 │   │   ├── Cargo.toml
 │   │   ├── examples/embed.rs  # пример встраивания ядра в GUI/скрипт
 │   │   └── src/
-│   │       └── lib.rs      # пока только VERSION
+│   │       └── lib.rs      # модули ядра, реэкспорт VERSION
 │   └── cli/                # runa-cli → бинарь `runa`
 │       ├── Cargo.toml
 │       └── src/main.rs     # clap-каркас, подкоманда info
-└── (gui/ — отдельный проект/репозиторий, не член workspace)
+├── gui/                    # опциональный GUI (не член workspace, свой Cargo.lock)
+│   ├── Cargo.toml          # cxx-qt 0.10 + Qt 6, path-dep на runa-core
+│   ├── build.rs            # QmlModule "Runa" (qml + backend.rs)
+│   ├── qml/                # Main.qml, RButton.qml, RVersionRow.qml
+│   └── src/                # main.rs, backend.rs (QObject), worker.rs (tokio)
+└── (GUI ставится отдельно: ./build.sh --gui → dist/runa-gui)
 ```
 
 ### Модули `runa-core` (по мере M1)
@@ -204,7 +210,11 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 ./build.sh --target <triple>  # кросс-сборка
 ./test.sh                     # fmt + clippy + tests
 ./test.sh --fix               # автоисправления
+./build.sh --gui              # + GUI → dist/runa-gui (Qt 6, cxx-qt)
 cargo run -p runa-cli -- info # запуск из исходников
+(cd gui && cargo build --release)  # только GUI
+./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных
+./dist/runa-gui 1.21.4 --user Steve --no-assets  # авто-старт версии (отладка)
 ```
 
 ## 10. Roadmap
@@ -227,8 +237,13 @@ cargo run -p runa-cli -- info # запуск из исходников
       `command`, `launch`), `VersionInfo` с `Serialize`, `--json` у
       `versions`/`inspect`, пример `examples/embed.rs`. GUI линкует это
       напрямую, без CLI-запросов.
-- [ ] **M3 — GUI (опционально, отдельный проект)**: Tauri-обёртка над
-      `runa-core`; ставится отдельно, сборка `runa` её не тянет.
+- [x] **M3 — GUI (M3, MVP)**: отдельный крейт `gui/` (cxx-qt + QML/Qt 6):
+      список версий с меткой установки, выбор, имя игрока, каталог данных,
+      установка с прогрессом, запуск, живой лог, переключатели снапшотов и
+      ассетов. Проверено на 1.21.4 и 1.12.2 (скриншот:
+      `assets/screenshot-gui.png`). Не входит в `runa`, ставится отдельно.
+- [ ] **M3.1 — GUI polish**: настройки памяти/разрешения, инстансы, NeoForge в
+      UI, иконки, i18n, сохранение конфига.
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
 
 ## 11. Ловушки (чеклист)
@@ -247,6 +262,14 @@ cargo run -p runa-cli -- info # запуск из исходников
   печатает предупреждение (`launch::warn_if_narrator_unavailable`).
   **Отложено:** вендорить 4 `.so` (~4.9 МБ) в `assets/flite/linux-x86_64/` +
   `LICENSE` и добавлять путь в `LD_LIBRARY_PATH`/`jna.library.path`.
+- GUI (cxx-qt): свойства `#[qproperty]` должны быть полями `BackendRust`;
+  `toggleX` не должен называться `setX` — иначе конфликт C++ с сеттером
+  свойства. В QML-делегате не писать `installed: installed` — это
+  самопривязка, переименовывать (`isInstalled: installed`).
+- GUI: `cxx-qt-build` добавляет `-fuse-ld=gold` (из Qt) → предупреждение
+  компоновщика при сборке GUI. Не ошибка, игнорировать.
+- Tauri не используем: на Linux тянет webkit2gtk (сотни МБ). cxx-qt/QML
+  линкует Qt6, который уже есть, и рендерит нативно.
 
 ## 12. Окружение
 
@@ -254,7 +277,10 @@ cargo run -p runa-cli -- info # запуск из исходников
 - Rust: 1.100.1, cargo 1.100.1.
 - Java: **не установлена** (нет `java`, нет `/usr/lib/jvm`, нет `JAVA_HOME`).
 - sudo недоступен → зависимости только локально/в проекте.
-- `dist/`, `target/` — не трогать вручную, только через скрипты/cargo.
+- Qt: **6.12.1** есть в системе (`/usr/lib/cmake/Qt6`, `qmake6`), cxx-qt 0.10
+  собирается. webkit2gtk **нет** → Tauri исключён.
+- `dist/`, `target/`, `gui/target/` — не трогать вручную, только через
+  скрипты/cargo.
 
 ## 13. Правила для агента
 

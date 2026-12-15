@@ -5,6 +5,7 @@
 
 # --- Build artifacts ---
 /dist/
+/gui/target/
 
 # --- Tauri / frontend (future) ---
 src-tauri/target/

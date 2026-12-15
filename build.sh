@@ -7,6 +7,7 @@
 #   ./build.sh --debug         # debug build
 #   ./build.sh --clean         # cargo clean before building
 #   ./build.sh --target <T>    # cross-compile to target triple
+#   ./build.sh --gui           # also build the optional Qt/QML wrapper
 #   ./build.sh -h | --help
 
 set -euo pipefail
@@ -17,6 +18,7 @@ cd "$ROOT"
 PROFILE="release"
 CLEAN=0
 TARGET=""
+GUI=0
 
 usage() {
     sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
@@ -30,6 +32,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --clean | -c)
             CLEAN=1
+            shift
+            ;;
+        --gui | -g)
+            GUI=1
             shift
             ;;
         --target | -t)
@@ -88,3 +94,11 @@ cp "$SRC" "dist/$BIN$EXT"
 chmod +x "dist/$BIN$EXT" 2>/dev/null || true
 
 echo "==> done: dist/$BIN$EXT"
+
+if [[ "$GUI" -eq 1 ]]; then
+    echo "==> building optional GUI (Qt/QML)"
+    (cd gui && cargo build --release)
+    cp "$ROOT/gui/target/release/runa-gui" "dist/runa-gui"
+    chmod +x "dist/runa-gui" 2>/dev/null || true
+    echo "==> done: dist/runa-gui"
+fi

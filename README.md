@@ -22,7 +22,9 @@
 
 ### Статус
 
-Ранняя стадия: CLI запускает ваниль и NeoForge — скачивание версии, автоскачивание Java, установка загрузчика и запуск игры. Fabric/Forge — впереди. GUI — отдельная опциональная обёртка, в `runa` не входит.
+CLI запускает ваниль и NeoForge — скачивание версии, автоскачивание Java, установка загрузчика и запуск игры. Есть опциональный GUI (Qt/QML), он ставится отдельно и не входит в `runa`. Fabric/Forge — впереди.
+
+![Runa GUI](assets/screenshot-gui.png)
 
 ### Сборка
 
@@ -32,7 +34,12 @@
 ./build.sh          # release-бинарник → dist/runa
 ./build.sh --debug  # debug-бинарник
 ./build.sh --clean  # очистить target перед сборкой
+./build.sh --gui    # ещё и GUI → dist/runa-gui (нужен Qt 6)
 ```
+
+GUI — отдельный крейт `gui/` на Qt 6 + QML (cxx-qt). Он линкует `runa-core`
+как библиотеку, поэтому не зависит от CLI-вывода. Сборка только GUI:
+`cd gui && cargo build --release`.
 
 ### Запуск
 
@@ -42,6 +49,7 @@
 ./dist/runa launch 1.21.4 --user Steve   # скачать и запустить
 ./dist/runa neoforge 1.21.4 --user Steve # NeoForge
 cargo run -p runa-cli -- launch 1.21.4   # из исходников
+./dist/runa-gui                          # графическая обёртка
 ```
 
 ### Проверки
@@ -71,11 +79,11 @@ Microsoft; файлы игры не распространяются.
 - NeoForge (Fabric and Forge later)
 - Fully offline after the first version download
 - Automatic Java (JRE) download for the required version
-- Pure console launcher; the GUI is a separate optional wrapper
+- Pure console launcher; the GUI is a separate optional Qt/QML wrapper
 
 ### Status
 
-Early stage: the CLI launches vanilla and NeoForge — version download, automatic Java setup, loader install and launching the game. Fabric/Forge are next. The GUI is a separate optional wrapper, not part of `runa`.
+The CLI launches vanilla and NeoForge — version download, automatic Java setup, loader install and launching the game. An optional Qt/QML GUI ships separately and is not part of `runa`. Fabric/Forge are next.
 
 ### Build
 
@@ -85,7 +93,12 @@ Requires Rust (stable). Build and package with a single script:
 ./build.sh          # release binary → dist/runa
 ./build.sh --debug  # debug binary
 ./build.sh --clean  # clean target before building
+./build.sh --gui    # also the GUI → dist/runa-gui (needs Qt 6)
 ```
+
+The GUI lives in `gui/` and uses Qt 6 + QML through cxx-qt. It links
+`runa-core` as a library, so it never parses CLI output. Build it alone with
+`cd gui && cargo build --release`.
 
 ### Run
 
@@ -95,6 +108,7 @@ Requires Rust (stable). Build and package with a single script:
 ./dist/runa launch 1.21.4 --user Steve   # download and launch
 ./dist/runa neoforge 1.21.4 --user Steve # NeoForge
 cargo run -p runa-cli -- launch 1.21.4   # from sources
+./dist/runa-gui                          # graphical wrapper
 ```
 
 ### Checks

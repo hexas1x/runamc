@@ -153,6 +153,7 @@ impl Launcher {
     pub async fn launch(&self, plan: &InstallPlan, user: &str, instance: &str) -> Result<i32> {
         let command = self.command(plan, user, instance).await?;
         tokio::fs::create_dir_all(&command.game_dir).await?;
+        tokio::fs::create_dir_all(self.root.assets_dir()).await?;
         extract_natives(&plan.natives_dir, &plan.natives)?;
         warn_if_narrator_unavailable(&plan.version);
 

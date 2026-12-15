@@ -162,7 +162,7 @@ async fn main() -> Result<()> {
 fn info() -> Result<()> {
     print_lines([
         format!("Runa {} — offline Minecraft launcher", runa_core::VERSION),
-        "status: scaffold — no game logic yet".to_string(),
+        "status: vanilla + NeoForge launch, offline accounts".to_string(),
     ])?;
     Ok(())
 }
