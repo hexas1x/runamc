@@ -22,6 +22,11 @@ pub struct LaunchOptions {
     pub natives_dir: PathBuf,
     pub assets_index: String,
     pub features: Features,
+    /// Window size for `--width`/`--height`; defaults to 854x480.
+    pub resolution: Option<(u32, u32)>,
+    /// Extra JVM flags appended after the ones from the version JSON
+    /// (e.g. `-Xmx4G`). Later flags win, so memory goes here.
+    pub jvm_args: Vec<String>,
 }
 
 /// A ready-to-spawn command.
@@ -61,6 +66,10 @@ impl LaunchCommand {
                 args.push("-cp".to_string());
                 args.push(classpath.clone());
             }
+        }
+
+        for extra in &options.jvm_args {
+            args.push(extra.clone());
         }
 
         args.push(options.version.main_class.clone());
@@ -120,8 +129,9 @@ fn variables(
     );
     vars.insert("launcher_name", "Runa".to_string());
     vars.insert("launcher_version", crate::VERSION.to_string());
-    vars.insert("resolution_width", "854".to_string());
-    vars.insert("resolution_height", "480".to_string());
+    let (width, height) = options.resolution.unwrap_or((854, 480));
+    vars.insert("resolution_width", width.to_string());
+    vars.insert("resolution_height", height.to_string());
     vars.insert("userProperties", "{}".to_string());
     vars.insert(
         "clientid",

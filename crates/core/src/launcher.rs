@@ -11,9 +11,21 @@ use crate::download::DownloadTask;
 use crate::install::{InstallPlan, install};
 use crate::java::ensure_runtime;
 use crate::launch::{extract_natives, launch, warn_if_narrator_unavailable};
+use crate::loader::neoforge;
 use crate::meta::manifest::VersionManifest;
 use crate::meta::rules::Features;
 use crate::paths::RootPaths;
+
+/// Per-launch knobs a GUI exposes in its settings panel.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchSettings {
+    /// `-Xmx<mb>M`; `0` keeps the JVM default.
+    pub memory_mb: u32,
+    /// Window size; `None` uses 854x480.
+    pub resolution: Option<(u32, u32)>,
+    /// Extra JVM flags appended after the version's own arguments.
+    pub extra_jvm_args: Vec<String>,
+}
 
 /// Lightweight version row for GUIs: just what a list needs.
 #[derive(Debug, Clone, Serialize)]
@@ -108,6 +120,22 @@ impl Launcher {
         Ok(plan)
     }
 
+    /// Install (or reuse) a NeoForge build for `mc`.
+    /// Returns `(loader_version, version_id)`.
+    pub async fn install_neoforge(
+        &self,
+        mc: &str,
+        loader: Option<&str>,
+        with_assets: bool,
+    ) -> Result<(String, String)> {
+        neoforge::install_stack(&self.client, &self.root, mc, loader, with_assets, self.jobs).await
+    }
+
+    /// Download plan for an installed NeoForge version (merges `inheritsFrom`).
+    pub async fn neoforge_plan(&self, version_id: &str, with_assets: bool) -> Result<InstallPlan> {
+        neoforge::plan(&self.client, &self.root, version_id, with_assets).await
+    }
+
     /// Path to the Java binary this version needs, downloading it if absent.
     pub async fn java(&self, plan: &InstallPlan) -> Result<PathBuf> {
         ensure_runtime(&self.client, &self.root, &plan.version, self.jobs).await
@@ -119,6 +147,18 @@ impl Launcher {
         plan: &InstallPlan,
         user: &str,
         instance: &str,
+    ) -> Result<LaunchCommand> {
+        self.command_with(plan, user, instance, &LaunchSettings::default())
+            .await
+    }
+
+    /// Build the Java command with explicit memory/resolution settings.
+    pub async fn command_with(
+        &self,
+        plan: &InstallPlan,
+        user: &str,
+        instance: &str,
+        settings: &LaunchSettings,
     ) -> Result<LaunchCommand> {
         let java = ensure_runtime(&self.client, &self.root, &plan.version, self.jobs).await?;
         let instance_dir = self.root.instance_dir(instance);
@@ -132,6 +172,17 @@ impl Launcher {
         let mut classpath = plan.classpath.clone();
         classpath.push(plan.client_jar.clone());
 
+        let mut features = Features::none();
+        if settings.resolution.is_some() {
+            features.set("has_custom_resolution", true);
+        }
+
+        let mut jvm_args = Vec::new();
+        if settings.memory_mb > 0 {
+            jvm_args.push(format!("-Xmx{}M", settings.memory_mb));
+        }
+        jvm_args.extend(settings.extra_jvm_args.iter().cloned());
+
         let options = LaunchOptions {
             java,
             version: plan.version.clone(),
@@ -143,7 +194,9 @@ impl Launcher {
             classpath,
             natives_dir: plan.natives_dir.clone(),
             assets_index,
-            features: Features::none(),
+            features,
+            resolution: settings.resolution,
+            jvm_args,
         };
 
         LaunchCommand::build(&options)
@@ -151,7 +204,19 @@ impl Launcher {
 
     /// Prepare the instance, spawn the game and wait for it.
     pub async fn launch(&self, plan: &InstallPlan, user: &str, instance: &str) -> Result<i32> {
-        let command = self.command(plan, user, instance).await?;
+        self.launch_with(plan, user, instance, &LaunchSettings::default())
+            .await
+    }
+
+    /// Same as [`Self::launch`] with explicit memory/resolution settings.
+    pub async fn launch_with(
+        &self,
+        plan: &InstallPlan,
+        user: &str,
+        instance: &str,
+        settings: &LaunchSettings,
+    ) -> Result<i32> {
+        let command = self.command_with(plan, user, instance, settings).await?;
         tokio::fs::create_dir_all(&command.game_dir).await?;
         tokio::fs::create_dir_all(self.root.assets_dir()).await?;
         extract_natives(&plan.natives_dir, &plan.natives)?;

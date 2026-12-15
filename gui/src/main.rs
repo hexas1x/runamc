@@ -4,6 +4,7 @@
 //! built from `gui/` and links `runa-core` as a library, never through the CLI.
 
 mod backend;
+mod config;
 mod worker;
 
 fn main() {

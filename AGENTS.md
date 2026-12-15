@@ -65,7 +65,8 @@ runa/
 │   ├── Cargo.toml          # cxx-qt 0.10 + Qt 6, path-dep на runa-core
 │   ├── build.rs            # QmlModule "Runa" (qml + backend.rs)
 │   ├── qml/                # Main.qml, RButton.qml, RVersionRow.qml
-│   └── src/                # main.rs, backend.rs (QObject), worker.rs (tokio)
+│   └── src/                # main.rs, backend.rs (QObject), worker.rs (tokio),
+│                           # config.rs (настройки в $XDG_CONFIG_HOME/runa)
 └── (GUI ставится отдельно: ./build.sh --gui → dist/runa-gui)
 ```
 
@@ -242,9 +243,18 @@ cargo run -p runa-cli -- info # запуск из исходников
       установка с прогрессом, запуск, живой лог, переключатели снапшотов и
       ассетов. Проверено на 1.21.4 и 1.12.2 (скриншот:
       `assets/screenshot-gui.png`). Не входит в `runa`, ставится отдельно.
-- [ ] **M3.1 — GUI polish**: настройки памяти/разрешения, инстансы, NeoForge в
-      UI, иконки, i18n, сохранение конфига.
+- [x] **M3.1 — GUI polish (MVP-обёртка)**: память (`-Xmx`), разрешение
+      (1280x720 через `has_custom_resolution`), переключатель NeoForge,
+      путь инстанса, сохранение настроек в `$XDG_CONFIG_HOME/runa/gui.json`.
+      Проверено: NeoForge 21.4.161 из GUI с `-Xmx8192M` дошёл до
+      `Setting user`, LWJGL 3.3.3.
+      **Текущий GUI — прототип**, не финал: иконки, i18n и полноценные
+      инстансы сознательно отложены до ремейка (M5).
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
+- [ ] **M5 — крупный ремейк GUI**: новая архитектура интерфейса поверх
+      `runa-core` (инстансы, профили, моды, i18n, иконки, тема, анимации).
+      Текущий `gui/` считается черновиком: его QML и часть backend-слоя
+      будут переписаны, API ядра (`Launcher`, `LaunchSettings`) сохраняется.
 
 ## 11. Ловушки (чеклист)
 
@@ -262,6 +272,10 @@ cargo run -p runa-cli -- info # запуск из исходников
   печатает предупреждение (`launch::warn_if_narrator_unavailable`).
   **Отложено:** вендорить 4 `.so` (~4.9 МБ) в `assets/flite/linux-x86_64/` +
   `LICENSE` и добавлять путь в `LD_LIBRARY_PATH`/`jna.library.path`.
+- GUI: `LaunchSettings` (память/разрешение) передаётся в
+  `Launcher::command_with`/`launch_with`; `-Xmx` добавляется после аргументов
+  версии, чтобы перебивать их. Разрешение включает фичу
+  `has_custom_resolution`, иначе `--width/--height` отфильтруются `rules`.
 - GUI (cxx-qt): свойства `#[qproperty]` должны быть полями `BackendRust`;
   `toggleX` не должен называться `setX` — иначе конфликт C++ с сеттером
   свойства. В QML-делегате не писать `installed: installed` — это

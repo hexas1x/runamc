@@ -257,6 +257,78 @@ ApplicationWindow {
                                 border.color: parent.activeFocus ? "#33544a" : palette.line
                             }
                         }
+
+                        Text {
+                            text: "Память, МБ"
+                            color: palette.muted
+                            font.pixelSize: 11
+                            Layout.preferredWidth: 92
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            TextField {
+                                id: memoryField
+                                Layout.preferredWidth: 96
+                                text: api.memoryMb
+                                color: palette.text
+                                font.pixelSize: 12
+                                selectByMouse: true
+                                validator: IntValidator { bottom: 512; top: 65536 }
+                                onEditingFinished: api.applyMemory(parseInt(text))
+                                background: Rectangle {
+                                    radius: 8
+                                    color: palette.surface
+                                    border.width: 1
+                                    border.color: parent.activeFocus ? "#33544a" : palette.line
+                                }
+                            }
+                            Text {
+                                text: "Экран"
+                                color: palette.muted
+                                font.pixelSize: 11
+                            }
+                            TextField {
+                                id: widthField
+                                Layout.preferredWidth: 76
+                                text: api.resWidth
+                                color: palette.text
+                                font.pixelSize: 12
+                                selectByMouse: true
+                                validator: IntValidator { bottom: 320; top: 16384 }
+                                onEditingFinished: api.applyResolution(parseInt(text), parseInt(heightField.text))
+                                background: Rectangle {
+                                    radius: 8
+                                    color: palette.surface
+                                    border.width: 1
+                                    border.color: parent.activeFocus ? "#33544a" : palette.line
+                                }
+                            }
+                            Text { text: "×"; color: palette.muted; font.pixelSize: 11 }
+                            TextField {
+                                id: heightField
+                                Layout.preferredWidth: 76
+                                text: api.resHeight
+                                color: palette.text
+                                font.pixelSize: 12
+                                selectByMouse: true
+                                validator: IntValidator { bottom: 240; top: 16384 }
+                                onEditingFinished: api.applyResolution(parseInt(widthField.text), parseInt(text))
+                                background: Rectangle {
+                                    radius: 8
+                                    color: palette.surface
+                                    border.width: 1
+                                    border.color: parent.activeFocus ? "#33544a" : palette.line
+                                }
+                            }
+                            RButton {
+                                text: "NeoForge"
+                                compact: true
+                                tone: api.loader === "neoforge" ? "primary" : "secondary"
+                                onClicked: api.toggleLoader(api.loader !== "neoforge")
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
                     }
 
                     RowLayout {
@@ -305,6 +377,15 @@ ApplicationWindow {
                         color: palette.muted
                         font.pixelSize: 10
                         elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        visible: api.instancePath !== ""
+                        text: "Инстанс: " + api.instancePath
+                        color: palette.muted
+                        font.pixelSize: 10
+                        elide: Text.ElideMiddle
                         Layout.fillWidth: true
                     }
                 }

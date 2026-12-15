@@ -413,6 +413,8 @@ fn prepare_command(
         natives_dir: plan.natives_dir.clone(),
         assets_index,
         features: Features::none(),
+        resolution: None,
+        jvm_args: Vec::new(),
     };
 
     LaunchCommand::build(&options)

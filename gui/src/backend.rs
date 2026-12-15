@@ -11,9 +11,10 @@ use cxx_qt_lib::QString;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use runa_core::launcher::Launcher;
+use runa_core::launcher::{LaunchSettings, Launcher};
 
-use crate::worker::{self, Event, Row};
+use crate::config::GuiConfig;
+use crate::worker::{self, Event, Loader, Row};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -34,6 +35,11 @@ pub mod qobject {
         #[qproperty(QString, selected_id, cxx_name = "selectedId")]
         #[qproperty(QString, selected_kind, cxx_name = "selectedKind")]
         #[qproperty(i32, version_count, cxx_name = "versionCount")]
+        #[qproperty(i32, memory_mb, cxx_name = "memoryMb")]
+        #[qproperty(i32, res_width, cxx_name = "resWidth")]
+        #[qproperty(i32, res_height, cxx_name = "resHeight")]
+        #[qproperty(QString, loader)]
+        #[qproperty(QString, instance_path, cxx_name = "instancePath")]
         #[qproperty(f64, progress)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, playing)]
@@ -68,6 +74,18 @@ pub mod qobject {
         fn apply_snapshots(self: Pin<&mut Self>, on: bool);
 
         #[qinvokable]
+        #[cxx_name = "applyMemory"]
+        fn apply_memory(self: Pin<&mut Self>, mb: i32);
+
+        #[qinvokable]
+        #[cxx_name = "applyResolution"]
+        fn apply_resolution(self: Pin<&mut Self>, width: i32, height: i32);
+
+        #[qinvokable]
+        #[cxx_name = "toggleLoader"]
+        fn apply_loader(self: Pin<&mut Self>, neoforge: bool);
+
+        #[qinvokable]
         #[cxx_name = "setUser"]
         fn set_user(self: Pin<&mut Self>, name: &QString);
 
@@ -88,6 +106,11 @@ pub struct BackendRust {
     selected_id: QString,
     selected_kind: QString,
     version_count: i32,
+    memory_mb: i32,
+    res_width: i32,
+    res_height: i32,
+    loader: QString,
+    instance_path: QString,
     progress: f64,
     busy: bool,
     playing: bool,
@@ -106,6 +129,7 @@ pub struct BackendRust {
     log_offset: u64,
     selected: Option<(String, String)>,
     autostart: Option<String>,
+    config: GuiConfig,
 }
 
 fn default_root() -> PathBuf {
@@ -118,8 +142,24 @@ fn default_root() -> PathBuf {
 
 impl Default for BackendRust {
     fn default() -> Self {
-        let root = default_root();
-        let initial_user = std::env::var("RUNA_USER").unwrap_or_else(|_| "Steve".to_string());
+        let config = GuiConfig::load();
+        let root = config
+            .root
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(default_root);
+        let initial_user = std::env::var("RUNA_USER")
+            .ok()
+            .or_else(|| config.user.clone())
+            .unwrap_or_else(|| "Steve".to_string());
+        let memory_mb = config.memory_mb.unwrap_or(4096).min(65536) as i32;
+        let res_width = config.width.unwrap_or(854).min(16384) as i32;
+        let res_height = config.height.unwrap_or(480).min(16384) as i32;
+        let loader = config
+            .loader
+            .clone()
+            .filter(|loader| loader == "neoforge")
+            .unwrap_or_else(|| "vanilla".to_string());
         let jobs = 8;
         let launcher = Arc::new(
             Launcher::new(root.clone(), jobs).expect("create launcher (HTTP client)"),
@@ -144,11 +184,18 @@ impl Default for BackendRust {
             selected_id: QString::from(""),
             selected_kind: QString::from(""),
             version_count: 0,
+            memory_mb,
+            res_width,
+            res_height,
+            loader: QString::from(loader.as_str()),
+            instance_path: QString::from(""),
             progress: 0.0,
             busy: false,
             playing: false,
-            snapshots: false,
-            with_assets: std::env::var_os("RUNA_NO_ASSETS").is_none(),
+            snapshots: config.snapshots,
+            with_assets: config
+                .with_assets
+                .unwrap_or_else(|| std::env::var_os("RUNA_NO_ASSETS").is_none()),
             selected_installed: false,
             launcher,
             rt,
@@ -159,6 +206,7 @@ impl Default for BackendRust {
             log_offset: 0,
             selected: None,
             autostart: std::env::var("RUNA_AUTOSTART").ok(),
+            config,
         }
     }
 }
@@ -185,6 +233,7 @@ impl qobject::Backend {
         self.as_mut().set_selected_id(QString::from(&id));
         self.as_mut().set_selected_kind(QString::from(&kind));
         self.as_mut().set_selected_installed(installed);
+        self.as_mut().update_instance_path();
         self.as_mut()
             .set_status(QString::from(if installed { "Готова к запуску" } else { "Не установлена" }));
     }
@@ -199,10 +248,32 @@ impl qobject::Backend {
 
     pub fn apply_assets(mut self: Pin<&mut Self>, on: bool) {
         self.as_mut().set_with_assets(on);
+        self.as_mut().persist();
+    }
+
+    pub fn apply_memory(mut self: Pin<&mut Self>, mb: i32) {
+        let mb = mb.clamp(512, 65536);
+        self.as_mut().set_memory_mb(mb);
+        self.as_mut().persist();
+    }
+
+    pub fn apply_resolution(mut self: Pin<&mut Self>, width: i32, height: i32) {
+        self.as_mut().set_res_width(width.clamp(320, 16384));
+        self.as_mut().set_res_height(height.clamp(240, 16384));
+        self.as_mut().persist();
+    }
+
+    pub fn apply_loader(mut self: Pin<&mut Self>, neoforge: bool) {
+        let loader = if neoforge { "neoforge" } else { "vanilla" };
+        self.as_mut().set_loader(QString::from(loader));
+        self.as_mut().set_selected_installed(false);
+        self.as_mut().update_instance_path();
+        self.as_mut().persist();
     }
 
     pub fn apply_snapshots(mut self: Pin<&mut Self>, on: bool) {
         self.as_mut().set_snapshots(on);
+        self.as_mut().persist();
         self.as_mut().refresh();
     }
 
@@ -210,6 +281,7 @@ impl qobject::Backend {
         let name = name.to_string();
         self.as_mut().rust_mut().user = name.clone();
         self.as_mut().set_user_name(QString::from(&name));
+        self.as_mut().persist();
     }
 
     pub fn set_root(mut self: Pin<&mut Self>, path: &QString) {
@@ -233,6 +305,7 @@ impl qobject::Backend {
             .set_root_path(QString::from(path.to_string_lossy().as_ref()));
         self.as_mut().set_versions_json(QString::from("[]"));
         self.as_mut().set_version_count(0);
+        self.as_mut().persist();
         self.as_mut().refresh();
     }
 
@@ -264,6 +337,10 @@ impl qobject::Backend {
                     self.as_mut().sync_versions();
                 }
                 Event::Status(text) => self.as_mut().set_status(QString::from(text)),
+                Event::LoaderReady(version) => {
+                    self.as_mut()
+                        .set_status(QString::from(format!("NeoForge {version} установлен")));
+                }
                 Event::Progress { done, total, label } => {
                     let ratio = if total == 0 {
                         0.0
@@ -320,7 +397,20 @@ impl qobject::Backend {
         }
 
         let with_assets = *self.with_assets();
-        let instance = format!("vanilla-{id}");
+        let loader = if self.loader().to_string() == "neoforge" {
+            Loader::NeoForge
+        } else {
+            Loader::Vanilla
+        };
+        let instance = match loader {
+            Loader::NeoForge => format!("neoforge-{id}"),
+            Loader::Vanilla => format!("vanilla-{id}"),
+        };
+        let settings = LaunchSettings {
+            memory_mb: *self.memory_mb() as u32,
+            resolution: Some((*self.res_width() as u32, *self.res_height() as u32)),
+            extra_jvm_args: Vec::new(),
+        };
         let user = self.user_name().to_string();
         let (rt, launcher, tx) = {
             let rust = self.as_mut().rust_mut();
@@ -330,7 +420,20 @@ impl qobject::Backend {
                 rust.tx.clone(),
             )
         };
-        worker::run(&rt, launcher, tx, id, user, instance, launch, with_assets);
+        worker::run(
+            &rt,
+            launcher,
+            tx,
+            worker::RunRequest {
+                id,
+                user,
+                instance,
+                launch,
+                with_assets,
+                loader,
+                settings,
+            },
+        );
         self.as_mut().set_busy(true);
         self.as_mut().set_progress(0.0);
     }
@@ -394,12 +497,51 @@ impl qobject::Backend {
         if file.read_to_string(&mut chunk).is_err() || chunk.is_empty() {
             return;
         }
-        let mut rust = self.as_mut().rust_mut();
-        rust.log_offset = offset + chunk.len() as u64;
-        drop(rust);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.log_offset = offset + chunk.len() as u64;
+        }
 
         let existing = self.log_text().to_string();
         self.as_mut()
             .set_log_text(QString::from(format!("{existing}{chunk}")));
+    }
+
+    /// Persist the current settings to the GUI config file.
+    fn persist(mut self: Pin<&mut Self>) {
+        let mut config = {
+            let rust = self.as_mut().rust_mut();
+            rust.config.clone()
+        };
+        config.root = Some(self.root_path().to_string());
+        config.user = Some(self.user_name().to_string());
+        config.snapshots = *self.snapshots();
+        config.with_assets = Some(*self.with_assets());
+        config.memory_mb = Some((*self.memory_mb()).max(0) as u32);
+        config.width = Some((*self.res_width()).max(0) as u32);
+        config.height = Some((*self.res_height()).max(0) as u32);
+        config.loader = Some(self.loader().to_string());
+
+        if let Err(error) = config.save() {
+            eprintln!("runa-gui: cannot save settings: {error}");
+        }
+        self.as_mut().rust_mut().config = config;
+    }
+
+    /// Show where the selected version will keep its game files.
+    fn update_instance_path(mut self: Pin<&mut Self>) {
+        let id = self.selected_id().to_string();
+        if id.is_empty() {
+            self.as_mut().set_instance_path(QString::from(""));
+            return;
+        }
+        let instance = if self.loader().to_string() == "neoforge" {
+            format!("neoforge-{id}")
+        } else {
+            format!("vanilla-{id}")
+        };
+        let path = self.as_ref().rust().launcher.instance_dir(&instance);
+        self.as_mut()
+            .set_instance_path(QString::from(path.to_string_lossy().as_ref()));
     }
 }

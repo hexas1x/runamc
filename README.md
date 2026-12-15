@@ -41,6 +41,9 @@ GUI — отдельный крейт `gui/` на Qt 6 + QML (cxx-qt). Он ли
 как библиотеку, поэтому не зависит от CLI-вывода. Сборка только GUI:
 `cd gui && cargo build --release`.
 
+В интерфейсе есть память (`-Xmx`), разрешение окна, переключатель NeoForge и
+путь инстанса; настройки сохраняются в `$XDG_CONFIG_HOME/runa/gui.json`.
+
 ### Запуск
 
 ```bash
@@ -99,6 +102,9 @@ Requires Rust (stable). Build and package with a single script:
 The GUI lives in `gui/` and uses Qt 6 + QML through cxx-qt. It links
 `runa-core` as a library, so it never parses CLI output. Build it alone with
 `cd gui && cargo build --release`.
+
+The window exposes memory (`-Xmx`), window size, a NeoForge switch and the
+instance path; settings are stored in `$XDG_CONFIG_HOME/runa/gui.json`.
 
 ### Run
 
