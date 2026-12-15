@@ -5,13 +5,13 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
-#   curl -fsSL ... | sh -s -- --version v0.1.4
+#   curl -fsSL ... | sh -s -- --version v0.1.5
 #   curl -fsSL ... | sh -s -- --no-helper   # skip runa-net-helper (no sudo)
 #   ./scripts/install.sh --prefix /usr/local
 #   ./scripts/install.sh --uninstall
 #
 # Environment:
-#   RUNA_VERSION=v0.1.4   release tag, default: latest
+#   RUNA_VERSION=v0.1.5   release tag, default: latest
 #   PREFIX=$HOME/.local   install prefix for the CLI binary
 
 set -euo pipefail
@@ -45,7 +45,7 @@ prefix_needs_root() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)
-            VERSION="${2:?--version requires a tag, e.g. v0.1.4}"
+            VERSION="${2:?--version requires a tag, e.g. v0.1.5}"
             shift 2
             ;;
         --prefix)

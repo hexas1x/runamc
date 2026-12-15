@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "runa-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "runa-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "futures",
@@ -1239,7 +1239,7 @@ dependencies = [
 
 [[package]]
 name = "runa-net-helper"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "clap",

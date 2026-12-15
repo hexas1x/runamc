@@ -21,7 +21,7 @@ ZeroTier не входит в Runa: установите `zerotier-one` отде
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
 ```
 
-Скрипт ставит `runa` в `~/.local/bin`, а `runa-net-helper` — в `/usr/local/libexec/runa` (для системной папки сам запросит `sudo`). Версию и каталог можно задать: `--version v0.1.4`, `--prefix /usr/local`, удалить — `--uninstall`. Флаг `--no-helper` устанавливает только CLI без helper и без `sudo`.
+Скрипт ставит `runa` в `~/.local/bin`, а `runa-net-helper` — в `/usr/local/libexec/runa` (для системной папки сам запросит `sudo`). Версию и каталог можно задать: `--version v0.1.5`, `--prefix /usr/local`, удалить — `--uninstall`. Флаг `--no-helper` устанавливает только CLI без helper и без `sudo`.
 
 ### Сборка
 
@@ -81,7 +81,7 @@ Prebuilt CLI and helper from the latest release:
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
 ```
 
-The script installs `runa` into `~/.local/bin` and `runa-net-helper` into `/usr/local/libexec/runa` (it asks for `sudo` automatically for system paths). Options: `--version v0.1.4`, `--prefix /usr/local`, `--uninstall`. `--no-helper` installs only the CLI without `sudo`.
+The script installs `runa` into `~/.local/bin` and `runa-net-helper` into `/usr/local/libexec/runa` (it asks for `sudo` automatically for system paths). Options: `--version v0.1.5`, `--prefix /usr/local`, `--uninstall`. `--no-helper` installs only the CLI without `sudo`.
 
 ### Build
 

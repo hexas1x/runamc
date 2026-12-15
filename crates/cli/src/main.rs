@@ -367,6 +367,11 @@ fn help_cmd(path: &[String]) -> Result<()> {
                 "  runa -Br[y] <name>               remove build",
                 "  runa -Bp[dn] <name>              launch build",
                 "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|r <file>|d]  build mods",
+                "  runa -Z[sj]                      net status (s status, j json)",
+                "  runa -Zj <network>               net join",
+                "  runa -Zp [-n network] [-p port]  net prepare",
+                "  runa -Zu -p <port>               net update-port",
+                "  runa -Zr                         net reset",
             ]
             .into_iter()
             .map(String::from),
@@ -479,6 +484,7 @@ fn expand_short_args(args: Vec<String>) -> Result<Vec<String>> {
             }
         }
         "B" => expand_builds(mods, &mut out)?,
+        "Z" => expand_net(mods, &mut out)?,
         _ => anyhow::bail!("unknown short command '-{primary}'"),
     }
     out.extend(args.into_iter().skip(1));
@@ -538,6 +544,50 @@ fn expand_builds(mods: &str, out: &mut Vec<String>) -> Result<()> {
             }
         }
         Some(ch) => anyhow::bail!("unknown build action '-B{ch}'"),
+    }
+    Ok(())
+}
+
+fn expand_net(mods: &str, out: &mut Vec<String>) -> Result<()> {
+    out.push("net".to_string());
+    let mut chars = mods.chars();
+    match chars.next() {
+        None => out.push("status".to_string()),
+        Some('s') => {
+            out.push("status".to_string());
+            let tail: String = chars.collect();
+            push_mod_flags(&tail, &[('j', "--json")], "net status", out)?;
+        }
+        Some('j') => {
+            out.push("join".to_string());
+            out.push("--network".to_string());
+            let tail: String = chars.collect();
+            if !tail.is_empty() {
+                anyhow::bail!("unknown short flag '-{tail}' for net join");
+            }
+        }
+        Some('p') => {
+            out.push("prepare".to_string());
+            let tail: String = chars.collect();
+            if !tail.is_empty() {
+                anyhow::bail!("unknown short flag '-{tail}' for net prepare");
+            }
+        }
+        Some('u') => {
+            out.push("update-port".to_string());
+            let tail: String = chars.collect();
+            if !tail.is_empty() {
+                anyhow::bail!("unknown short flag '-{tail}' for net update-port");
+            }
+        }
+        Some('r') => {
+            out.push("reset".to_string());
+            let tail: String = chars.collect();
+            if !tail.is_empty() {
+                anyhow::bail!("unknown short flag '-{tail}' for net reset");
+            }
+        }
+        Some(ch) => anyhow::bail!("unknown net action '-Z{ch}'"),
     }
     Ok(())
 }

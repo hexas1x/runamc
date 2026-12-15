@@ -113,8 +113,9 @@ CLI: `runa help [КОМАНДА...]` (краткий список или спр�
 pacman-style синтаксис: `-I` info, `-V[solj]` versions, `-X[j]` inspect,
 `-S[dn]` install, `-L[dn]` launch, `-N[dn]` neoforge, `-C[j]` config
 (`-Cs` set, `-Cp` path), `-B` сборки (`-Bl[j]` list, `-Bn`, `-Bi[j]`,
-`-Br[y]`, `-Bp[dn]`, `-Bm...` mods). ZeroTier: `runa net status|join|prepare|update-port|reset`
-(короткого pacman-алиаса нет). Короткие флаги значений: `-r` root,
+`-Br[y]`, `-Bp[dn]`, `-Bm...` mods), `-Z` ZeroTier (`-Zs[j]` status,
+`-Zj <network>` join, `-Zp [-n <id>] [-p <port>]` prepare,
+`-Zu -p <port>` update-port, `-Zr` reset). Короткие флаги значений: `-r` root,
 `-p` jobs, `-u` user, `-v` версия сборки, `-l` loader/limit. Полный
 канонический синтаксис сохранён: `runa info`, `runa versions [--snapshots] [--old] [--latest] [--json]`,
 `runa inspect <version> [--json]`, `runa install <version> [--root DIR]
