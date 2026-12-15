@@ -3,7 +3,7 @@ name = "runa-gui"
 version = "0.1.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/runalauncher/runa"
+repository = "https://github.com/hexas1x/runamc"
 description = "Optional Qt/QML graphical wrapper around runa-core"
 
 [[bin]]
