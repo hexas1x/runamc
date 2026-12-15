@@ -1,12 +1,18 @@
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use indicatif::{ProgressBar, ProgressStyle};
+use runa_core::download::DownloadTask;
 use runa_core::http;
+use runa_core::install::InstallPlan;
 use runa_core::meta::library::Library;
 use runa_core::meta::manifest::VersionManifest;
 use runa_core::meta::rules::{Env, Features};
 use runa_core::meta::version::VersionJson;
+use runa_core::paths::RootPaths;
 
 /// Runa — an independent offline Minecraft launcher.
 #[derive(Parser)]
@@ -37,6 +43,23 @@ enum Command {
         /// Minecraft version id (e.g. 1.21.4)
         version: String,
     },
+    /// Download a version and its libraries/assets into the data directory
+    Install {
+        /// Minecraft version id (e.g. 1.21.4)
+        version: String,
+        /// Root directory for game data
+        #[arg(long, default_value = ".runa")]
+        root: PathBuf,
+        /// Skip asset downloads
+        #[arg(long)]
+        no_assets: bool,
+        /// Number of parallel downloads
+        #[arg(long, default_value_t = 8)]
+        jobs: usize,
+        /// Show the download plan without fetching anything
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[tokio::main]
@@ -51,6 +74,13 @@ async fn main() -> Result<()> {
             latest,
         } => versions(snapshots, old, latest).await?,
         Command::Inspect { version } => inspect(&version).await?,
+        Command::Install {
+            version,
+            root,
+            no_assets,
+            jobs,
+            dry_run,
+        } => run_install(version, root, no_assets, jobs, dry_run).await?,
     }
 
     Ok(())
@@ -158,6 +188,53 @@ async fn inspect(version_id: &str) -> Result<()> {
     }
 
     print_lines(lines)?;
+    Ok(())
+}
+
+async fn run_install(
+    version: String,
+    root: PathBuf,
+    no_assets: bool,
+    jobs: usize,
+    dry_run: bool,
+) -> Result<()> {
+    let client = http::client()?;
+    let paths = RootPaths::new(root.clone());
+    let plan = InstallPlan::build(&client, &paths, &version, !no_assets).await?;
+
+    let total: u64 = plan.tasks.iter().filter_map(|task| task.size).sum();
+    print_lines([
+        format!("version:   {}", plan.version.id),
+        format!(
+            "downloads: {} files, ~{} MiB",
+            plan.tasks.len(),
+            total / 1024 / 1024
+        ),
+    ])?;
+
+    if dry_run {
+        let lines = plan
+            .tasks
+            .iter()
+            .map(|task| format!("  {} -> {}", task.label, task.dest.display()));
+        print_lines(lines)?;
+        return Ok(());
+    }
+
+    let bar = ProgressBar::new(plan.tasks.len() as u64);
+    bar.set_style(ProgressStyle::with_template("{bar:40} {pos}/{len} {msg}")?);
+    bar.set_message("downloading");
+
+    let bar = Arc::new(bar);
+    let progress = {
+        let bar = Arc::clone(&bar);
+        move |_task: &DownloadTask| bar.inc(1)
+    };
+
+    runa_core::install::install(&client, &plan, jobs, progress).await?;
+    bar.finish_and_clear();
+
+    println!("installed {} into {}", plan.version.id, root.display());
     Ok(())
 }
 

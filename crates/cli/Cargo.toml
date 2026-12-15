@@ -17,3 +17,4 @@ runa-core = { path = "../core" }
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
+indicatif.workspace = true

@@ -72,9 +72,10 @@ src/
 │   ├── version.rs  [x] version.json: libraries, arguments, assetIndex, javaVersion
 │   ├── rules.rs    [x] evaluation rules (os/arch/features)
 │   └── library.rs  [x] maven-координаты, natives, classifiers
-├── assets.rs       [ ] asset index + objects
+├── download.rs     [x] DownloadTask + SHA1/докачка/параллельность
+├── assets.rs       [x] asset index + objects
 ├── java.rs         [ ] Mojang java-runtime: выбор, скачивание, распаковка
-├── install.rs      [ ] оркестратор: проверка/докачка всех файлов
+├── install.rs      [x] оркестратор: план загрузки + запись метаданных
 ├── command.rs      [ ] построение командной строки, подстановка плейсхолдеров
 ├── launch.rs       [ ] распаковка нативов, spawn, логи, код выхода
 └── loader/
@@ -82,7 +83,8 @@ src/
 ```
 
 CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`,
-`runa inspect <version>`. Паипы (`| head`) не роняют процесс — `BrokenPipe`
+`runa inspect <version>`, `runa install <version> [--root DIR] [--no-assets]
+[--jobs N] [--dry-run]`. Паипы (`| head`) не роняют процесс — `BrokenPipe`
 проглатывается.
 
 ## 4. Пайплайн установки и запуска (ваниль)
@@ -194,7 +196,7 @@ cargo run -p runa-cli -- info # запуск из исходников
 - [ ] **M1 — ваниль (CLI)**:
   - [x] `runa versions` — список версий (живой манифест, фильтры)
   - [x] резолвер version JSON + rules (os/arch/features)
-  - [ ] загрузчик (client, libraries, assets) с кэшем/хешами
+  - [x] загрузчик (client, libraries, assets) с кэшем/хешами
   - [ ] Java runtime (автоскачивание)
   - [ ] сборка команды + запуск
   - [ ] критерий: `runa launch --user Steve --version 1.21.4` → главное меню;
