@@ -3,7 +3,10 @@ use std::io::{self, Write};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use runa_core::http;
+use runa_core::meta::library::Library;
 use runa_core::meta::manifest::VersionManifest;
+use runa_core::meta::rules::{Env, Features};
+use runa_core::meta::version::VersionJson;
 
 /// Runa — an independent offline Minecraft launcher.
 #[derive(Parser)]
@@ -29,6 +32,11 @@ enum Command {
         #[arg(long)]
         latest: bool,
     },
+    /// Inspect a Minecraft version: resolver result for this platform
+    Inspect {
+        /// Minecraft version id (e.g. 1.21.4)
+        version: String,
+    },
 }
 
 #[tokio::main]
@@ -42,6 +50,7 @@ async fn main() -> Result<()> {
             old,
             latest,
         } => versions(snapshots, old, latest).await?,
+        Command::Inspect { version } => inspect(&version).await?,
     }
 
     Ok(())
@@ -80,6 +89,80 @@ async fn versions(snapshots: bool, old: bool, latest: bool) -> Result<()> {
 
     print_lines(ids)?;
     Ok(())
+}
+
+async fn inspect(version_id: &str) -> Result<()> {
+    let client = http::client()?;
+    let manifest = VersionManifest::fetch(&client).await?;
+    let entry = manifest
+        .find(version_id)
+        .ok_or_else(|| anyhow::anyhow!("version '{version_id}' not found in manifest"))?;
+    let version = VersionJson::fetch(&client, &entry.url).await?;
+
+    let env = Env::current();
+    let features = Features::none();
+
+    let allowed: Vec<&Library> = version
+        .libraries
+        .iter()
+        .filter(|library| library.is_allowed(&env, &features))
+        .collect();
+    let natives = allowed
+        .iter()
+        .filter(|library| library.native_artifact(&env).is_some())
+        .count();
+
+    let java = version
+        .java_version
+        .as_ref()
+        .map(|java| {
+            format!(
+                "{} (major {})",
+                java.component.as_deref().unwrap_or("?"),
+                java.major_version
+            )
+        })
+        .unwrap_or_else(|| "unspecified".to_string());
+
+    let assets = version
+        .asset_index
+        .as_ref()
+        .map(|index| index.id.as_str())
+        .unwrap_or("-");
+
+    let client_jar = version
+        .downloads
+        .as_ref()
+        .and_then(|downloads| downloads.client.as_ref())
+        .map(|client| format!("{} ({} bytes)", short_sha(&client.sha1), client.size))
+        .unwrap_or_else(|| "-".to_string());
+
+    let mut lines = vec![
+        format!("version:     {}", version.id),
+        format!("type:        {}", version.kind),
+        format!("main class:  {}", version.main_class),
+        format!("java:        {java}"),
+        format!("assets:      {assets}"),
+        format!("client jar:  {client_jar}"),
+        format!("platform:    {} / {}", env.os_name, env.os_arch),
+        format!(
+            "libraries:   {} total, {} for platform, {} natives",
+            version.libraries.len(),
+            allowed.len(),
+            natives
+        ),
+    ];
+
+    if let Some(parent) = &version.inherits_from {
+        lines.push(format!("inherits:    {parent}"));
+    }
+
+    print_lines(lines)?;
+    Ok(())
+}
+
+fn short_sha(sha1: &str) -> &str {
+    &sha1[..sha1.len().min(8)]
 }
 
 /// Write lines to stdout, swallowing `BrokenPipe` so pipes like `| head` are fine.

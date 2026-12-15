@@ -69,9 +69,9 @@ src/
 ├── meta/
 │   ├── mod.rs      [x]
 │   ├── manifest.rs [x] version_manifest_v2.json
-│   ├── version.rs  [ ] version.json: libraries, arguments, assetIndex, javaVersion
-│   ├── rules.rs    [ ] evaluation rules (os/arch/features)
-│   └── library.rs  [ ] maven-координаты, natives, classifiers
+│   ├── version.rs  [x] version.json: libraries, arguments, assetIndex, javaVersion
+│   ├── rules.rs    [x] evaluation rules (os/arch/features)
+│   └── library.rs  [x] maven-координаты, natives, classifiers
 ├── assets.rs       [ ] asset index + objects
 ├── java.rs         [ ] Mojang java-runtime: выбор, скачивание, распаковка
 ├── install.rs      [ ] оркестратор: проверка/докачка всех файлов
@@ -81,8 +81,9 @@ src/
     └── neoforge.rs [ ] резолв версии, установка, мерж inheritsFrom
 ```
 
-CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`. Паипы
-(`| head`) не роняют процесс — `BrokenPipe` проглатывается.
+CLI: `runa info`, `runa versions [--snapshots] [--old] [--latest]`,
+`runa inspect <version>`. Паипы (`| head`) не роняют процесс — `BrokenPipe`
+проглатывается.
 
 ## 4. Пайплайн установки и запуска (ваниль)
 
@@ -192,7 +193,7 @@ cargo run -p runa-cli -- info # запуск из исходников
 - [x] **M0 — каркас**: workspace, CLI-заглушка, build/test-скрипты, docs.
 - [ ] **M1 — ваниль (CLI)**:
   - [x] `runa versions` — список версий (живой манифест, фильтры)
-  - [ ] резолвер version JSON + rules
+  - [x] резолвер version JSON + rules (os/arch/features)
   - [ ] загрузчик (client, libraries, assets) с кэшем/хешами
   - [ ] Java runtime (автоскачивание)
   - [ ] сборка команды + запуск
