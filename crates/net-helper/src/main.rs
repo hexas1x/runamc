@@ -876,10 +876,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn write_exec(path: &Path, content: &str) {
-        std::fs::write(path, content).unwrap();
-        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, content).unwrap();
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(path, perms).unwrap();
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        std::fs::rename(&tmp, path).unwrap();
     }
 
     fn temp_dir(name: &str) -> PathBuf {
