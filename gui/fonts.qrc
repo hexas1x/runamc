@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/fonts">
+    <file alias="Manrope.ttf">qml/fonts/Manrope.ttf</file>
+  </qresource>
+</RCC>

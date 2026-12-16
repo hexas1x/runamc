@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use runa_core::http;
+use runa_core::i18n::{tf, tr};
 use runa_core::instance::Instance;
 use runa_core::launcher::{LaunchSettings, Launcher, VersionInfo};
 use runa_core::mods::{self, ModHit};
@@ -73,7 +74,7 @@ pub fn run(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, request: Ru
         } = request;
 
         let _ = tx.send(Event::Busy(true));
-        let _ = tx.send(Event::Status(format!("Подготовка сборки {build_name}…")));
+        let _ = tx.send(Event::Status(tf("Preparing build {0}…", &[&build_name])));
 
         let client = match http::client() {
             Ok(client) => client,
@@ -96,7 +97,7 @@ pub fn run(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, request: Ru
         let _ = tx.send(Event::Progress {
             done: 0,
             total,
-            label: format!("{total} файлов"),
+            label: tf("{0} files", &[&total]),
         });
 
         let result = runa_core::install::install(&client, &plan, jobs, move |task| {
@@ -118,7 +119,7 @@ pub fn run(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, request: Ru
         });
 
         if !launch {
-            let _ = tx.send(Event::Status(format!("Сборка {build_name} установлена")));
+            let _ = tx.send(Event::Status(tf("Build {0} installed", &[&build_name])));
             let _ = tx.send(Event::Busy(false));
             return;
         }
@@ -129,7 +130,7 @@ pub fn run(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, request: Ru
         };
         let log = launcher.log_path(&build_name);
         let _ = tx.send(Event::Launched { log });
-        let _ = tx.send(Event::Status("Игра запущена".to_string()));
+        let _ = tx.send(Event::Status(tr("Game launched").to_string()));
 
         match launcher
             .launch_with(&plan, &user, &build_name, &settings)
@@ -177,9 +178,9 @@ pub fn install_mods(
 ) {
     rt.spawn(async move {
         let _ = tx.send(Event::Busy(true));
-        let _ = tx.send(Event::Status(format!(
-            "Подготовка установки модов ({})…",
-            slugs.len()
+        let _ = tx.send(Event::Status(tf(
+            "Preparing to install mods ({0})…",
+            &[&slugs.len()],
         )));
 
         let client = match http::client() {
@@ -195,9 +196,9 @@ pub fn install_mods(
         let mut installed = 0usize;
         let mut failures = Vec::new();
         for (index, slug) in slugs.iter().enumerate() {
-            let _ = tx.send(Event::Status(format!(
-                "Скачиваю мод {slug} ({}/{total})…",
-                index + 1
+            let _ = tx.send(Event::Status(tf(
+                "Downloading mod {0} ({1}/{2})…",
+                &[&slug, &(index + 1), &total],
             )));
             let _ = tx.send(Event::Progress {
                 done: index,
@@ -219,12 +220,11 @@ pub fn install_mods(
             label: String::new(),
         });
         if failures.is_empty() {
-            let _ = tx.send(Event::Status(format!("Установлено модов: {installed}")));
+            let _ = tx.send(Event::Status(tf("Mods installed: {0}", &[&installed])));
         } else {
-            let _ = tx.send(Event::Status(format!(
-                "Установлено: {installed}, ошибок: {} — {}",
-                failures.len(),
-                failures.join("; ")
+            let _ = tx.send(Event::Status(tf(
+                "Installed: {0}, errors: {1} — {2}",
+                &[&installed, &failures.len(), &failures.join("; ")],
             )));
         }
         let _ = tx.send(Event::Busy(false));
@@ -265,8 +265,9 @@ pub fn net_status(rt: &Handle, tx: UnboundedSender<Event>) {
             }
             Err(error) => {
                 let _ = tx.send(Event::NetStatus(NetStatusPayload {
-                    zero_tier: NetStatus::unavailable(format!(
-                        "Не удалось выполнить диагностику ZeroTier: {error}"
+                    zero_tier: NetStatus::unavailable(tf(
+                        "ZeroTier diagnostics failed: {0}",
+                        &[&error],
                     )),
                     helper: HelperReport::default(),
                 }));
@@ -306,31 +307,35 @@ async fn run_net_action(request: NetRequest) -> anyhow::Result<String> {
         NetRequest::Reset => vec!["reset".into()],
     };
     let helper = net::find_net_helper().ok_or_else(|| {
-        anyhow::anyhow!("runa-net-helper не установлен — переустановите Runa (./install.sh или скрипт установки)")
+        anyhow::anyhow!(
+            "{}",
+            tr("runa-net-helper is not installed — reinstall Runa (./install.sh or the install script)")
+        )
     })?;
     let pkexec = net::find_executable("pkexec")
-        .ok_or_else(|| anyhow::anyhow!("pkexec не найден (нужен polkit)"))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", tr("pkexec not found (polkit required)")))?;
     let output = tokio::process::Command::new(pkexec)
         .arg(&helper)
         .args(&args)
         .output()
         .await
-        .map_err(|error| anyhow::anyhow!("не удалось запустить pkexec: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("{}", tf("failed to run pkexec: {0}", &[&error])))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let response: HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
         anyhow::anyhow!(
-            "helper не вернул JSON (код {}): {error}; stdout: {}; stderr: {}",
-            output.status,
-            stdout.trim(),
-            stderr.trim()
+            "{}",
+            tf(
+                "helper returned no JSON (code {0}): {1}; stdout: {2}; stderr: {3}",
+                &[&output.status, &error, &stdout.trim(), &stderr.trim()]
+            )
         )
     })?;
     if !response.ok {
         let mut message = response
             .error
             .clone()
-            .unwrap_or_else(|| "helper завершился с ошибкой".to_string());
+            .unwrap_or_else(|| tr("helper failed").to_string());
         if let Some(manual) = &response.manual {
             message.push_str("\n\n");
             message.push_str(manual);
@@ -340,7 +345,7 @@ async fn run_net_action(request: NetRequest) -> anyhow::Result<String> {
     Ok(response
         .message
         .filter(|message| !message.is_empty())
-        .unwrap_or_else(|| "Готово".to_string()))
+        .unwrap_or_else(|| tr("Done").to_string()))
 }
 
 fn fail(tx: &UnboundedSender<Event>, error: anyhow::Error) {

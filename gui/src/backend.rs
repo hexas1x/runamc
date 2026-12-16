@@ -7,6 +7,7 @@ use std::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use runa_core::config::Config;
+use runa_core::i18n::{self, Language, tf, tr};
 use runa_core::instance::{Instance, Loader};
 use runa_core::launcher::{LaunchSettings, VersionInfo};
 use runa_core::mods;
@@ -29,6 +30,8 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, root_path, cxx_name = "rootPath")]
         #[qproperty(QString, config_path, cxx_name = "configPath")]
+        #[qproperty(QString, version)]
+        #[qproperty(i32, scroll)]
         #[qproperty(QString, user_name, cxx_name = "userName")]
         #[qproperty(QString, status)]
         #[qproperty(QString, progress_label, cxx_name = "progressLabel")]
@@ -42,13 +45,19 @@ pub mod qobject {
         #[qproperty(QString, selected_loader, cxx_name = "selectedLoader")]
         #[qproperty(QString, selected_instance_path, cxx_name = "selectedInstancePath")]
         #[qproperty(i32, memory_mb, cxx_name = "memoryMb")]
-        #[qproperty(i32, res_width, cxx_name = "resWidth")]
-        #[qproperty(i32, res_height, cxx_name = "resHeight")]
+        #[qproperty(i32, max_memory_mb, cxx_name = "maxMemoryMb")]
         #[qproperty(f64, progress)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, playing)]
         #[qproperty(bool, snapshots)]
         #[qproperty(bool, with_assets, cxx_name = "withAssets")]
+        #[qproperty(i32, jobs)]
+        #[qproperty(QString, player_uuid, cxx_name = "playerUuid")]
+        #[qproperty(QString, accent)]
+        #[qproperty(QString, language)]
+        #[qproperty(QString, language_pref, cxx_name = "languagePref")]
+        #[qproperty(QString, start_page, cxx_name = "startPage")]
+        #[qproperty(QString, screenshot_path, cxx_name = "screenshotPath")]
         #[qproperty(QString, net_json, cxx_name = "netJson")]
         #[qproperty(bool, net_busy, cxx_name = "netBusy")]
         type Backend = super::BackendRust;
@@ -110,16 +119,32 @@ pub mod qobject {
         fn apply_memory(self: Pin<&mut Self>, mb: i32);
 
         #[qinvokable]
-        #[cxx_name = "applyResolution"]
-        fn apply_resolution(self: Pin<&mut Self>, width: i32, height: i32);
-
-        #[qinvokable]
         #[cxx_name = "applyAssets"]
         fn apply_assets(self: Pin<&mut Self>, on: bool);
 
         #[qinvokable]
         #[cxx_name = "applySnapshots"]
         fn apply_snapshots(self: Pin<&mut Self>, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "applyJobs"]
+        fn apply_jobs(self: Pin<&mut Self>, jobs: i32);
+
+        #[qinvokable]
+        #[cxx_name = "applyAccent"]
+        fn apply_accent(self: Pin<&mut Self>, value: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "applyLanguage"]
+        fn apply_language(self: Pin<&mut Self>, pref: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "openDataDir"]
+        fn open_data_dir(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "openInstanceDir"]
+        fn open_instance_dir(self: Pin<&mut Self>, name: &QString);
 
         #[qinvokable]
         #[cxx_name = "setUser"]
@@ -183,6 +208,8 @@ pub struct BackendRust {
     // QML-facing properties (storage lives here, cxx-qt exposes the setters).
     root_path: QString,
     config_path: QString,
+    version: QString,
+    scroll: i32,
     user_name: QString,
     status: QString,
     progress_label: QString,
@@ -196,13 +223,19 @@ pub struct BackendRust {
     selected_loader: QString,
     selected_instance_path: QString,
     memory_mb: i32,
-    res_width: i32,
-    res_height: i32,
+    max_memory_mb: i32,
     progress: f64,
     busy: bool,
     playing: bool,
     snapshots: bool,
     with_assets: bool,
+    jobs: i32,
+    player_uuid: QString,
+    accent: QString,
+    language: QString,
+    language_pref: QString,
+    start_page: QString,
+    screenshot_path: QString,
     net_json: QString,
     net_busy: bool,
 
@@ -238,10 +271,34 @@ fn instances_json(instances: &[Instance], root: &RootPaths) -> String {
                 "resolvedVersion": build.resolved_version(),
                 "path": build.dir(root).display().to_string(),
                 "mods": build.mods_dir(root).display().to_string(),
+                "installed": version_installed(root, build),
+                "accentSeed": accent_seed(&build.name),
+                "created": build.created,
             })
         })
         .collect();
     serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Whether the version JSON a build needs is already on disk.
+fn version_installed(root: &RootPaths, build: &Instance) -> bool {
+    let ids = [build.resolved_version(), build.version.clone()];
+    ids.iter().any(|id| {
+        root.versions_dir()
+            .join(id)
+            .join(format!("{id}.json"))
+            .is_file()
+    })
+}
+
+/// Stable 0..7 index used by QML to pick a card artwork gradient.
+fn accent_seed(name: &str) -> i32 {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in name.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    (hash % 8) as i32
 }
 
 fn mods_json(root: &RootPaths, build: Option<&Instance>) -> String {
@@ -296,6 +353,28 @@ fn build_net_json(
     serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string())
 }
 
+/// Physical RAM reported by the OS, rounded up to whole GiB and capped at
+/// 128 GiB (the launcher's upper limit). Falls back to 16 GiB off Linux.
+fn system_memory_mb() -> i32 {
+    const CAP_MB: i32 = 131_072;
+    let total_mb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                line.strip_prefix("MemTotal:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+        })
+        .map(|kb| (kb / 1024) as i32)
+        .filter(|mb| *mb >= 1024)
+        .unwrap_or(16_384);
+    let gib = (total_mb + 1023) / 1024;
+    (gib * 1024).clamp(1024, CAP_MB)
+}
+
 impl Default for BackendRust {
     fn default() -> Self {
         let config = Config::load();
@@ -303,10 +382,14 @@ impl Default for BackendRust {
             .map(PathBuf::from)
             .unwrap_or_else(|| config.data_root());
         let initial_user = std::env::var("RUNA_USER").unwrap_or_else(|_| config.user.clone());
-        let memory_mb = config.memory_mb.min(65536) as i32;
-        let res_width = config.width.clamp(320, 16384) as i32;
-        let res_height = config.height.clamp(240, 16384) as i32;
+        let max_memory_mb = system_memory_mb();
+        let memory_mb = (config.memory_mb.min(131_072) as i32).min(max_memory_mb);
         let with_assets = config.with_assets && std::env::var_os("RUNA_NO_ASSETS").is_none();
+        let jobs = config.jobs.clamp(1, 64) as i32;
+        let player_uuid = runa_core::auth::offline::offline_uuid(&initial_user);
+        let accent = config.accent.clone().unwrap_or_default();
+        let start_page = std::env::var("RUNA_PAGE").unwrap_or_default();
+        let screenshot_path = std::env::var("RUNA_SCREENSHOT").unwrap_or_default();
         let root_paths = RootPaths::new(root.clone());
         let instances = Instance::list(&root_paths).unwrap_or_default();
         let selected = instances.first().cloned();
@@ -337,10 +420,11 @@ impl Default for BackendRust {
             None,
         );
         let config_path = paths::config_file().display().to_string();
+        let resolved_language = i18n::init(config.language);
         let status = if instances.is_empty() {
-            "Создайте первую сборку"
+            tr("Create your first build")
         } else {
-            "Выберите сборку или запустите её"
+            tr("Select a build or launch it")
         };
 
         let (tx, rx) = unbounded_channel();
@@ -353,6 +437,8 @@ impl Default for BackendRust {
         Self {
             root_path: QString::from(root.to_string_lossy().as_ref()),
             config_path: QString::from(config_path.as_str()),
+            version: QString::from(runa_core::VERSION),
+            scroll: std::env::var("RUNA_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             user_name: QString::from(initial_user.as_str()),
             status: QString::from(status),
             progress_label: QString::from(""),
@@ -366,13 +452,19 @@ impl Default for BackendRust {
             selected_loader: QString::from(sel_loader.as_str()),
             selected_instance_path: QString::from(sel_path.as_str()),
             memory_mb,
-            res_width,
-            res_height,
+            max_memory_mb,
             progress: 0.0,
             busy: false,
             playing: false,
             snapshots: config.snapshots,
             with_assets,
+            jobs,
+            player_uuid: QString::from(player_uuid.as_str()),
+            accent: QString::from(accent.as_str()),
+            language: QString::from(resolved_language.code()),
+            language_pref: QString::from(config.language.as_str()),
+            start_page: QString::from(start_page.as_str()),
+            screenshot_path: QString::from(screenshot_path.as_str()),
             net_json: QString::from(net_json.as_str()),
             net_busy: false,
             root,
@@ -425,7 +517,7 @@ impl qobject::Backend {
                 self.as_mut().start(true);
             } else {
                 self.as_mut()
-                    .set_status(QString::from(format!("Сборка {name} не найдена")));
+                    .set_status(QString::from(tf("Build {0} not found", &[&name])));
             }
         }
     }
@@ -434,7 +526,7 @@ impl qobject::Backend {
         let name = name.to_string();
         if name.is_empty() {
             self.as_mut().apply_selected(None);
-            self.as_mut().set_status(QString::from("Сборка не выбрана"));
+            self.as_mut().set_status(QString::from(tr("No build selected")));
             return;
         }
         let build = {
@@ -448,11 +540,11 @@ impl qobject::Backend {
             Some(build) => {
                 self.as_mut().apply_selected(Some(build));
                 self.as_mut()
-                    .set_status(QString::from("Сборка готова к установке/запуску"));
+                    .set_status(QString::from(tr("Build is ready to install or launch")));
             }
             None => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Сборка {name} не найдена")));
+                    .set_status(QString::from(tf("Build {0} not found", &[&name])));
             }
         }
     }
@@ -487,11 +579,11 @@ impl qobject::Backend {
             Ok(build) => {
                 self.as_mut().reload_instances(Some(&build.name));
                 self.as_mut()
-                    .set_status(QString::from(format!("Создана сборка {}", build.name)));
+                    .set_status(QString::from(tf("Build {0} created", &[&build.name])));
             }
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
             }
         }
     }
@@ -503,11 +595,11 @@ impl qobject::Backend {
             Ok(()) => {
                 self.as_mut().reload_instances(None);
                 self.as_mut()
-                    .set_status(QString::from(format!("Сборка {name} удалена")));
+                    .set_status(QString::from(tf("Build {0} removed", &[&name])));
             }
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
             }
         }
     }
@@ -524,7 +616,7 @@ impl qobject::Backend {
         let build = self.selected_instance().to_string();
         if build.is_empty() {
             self.as_mut()
-                .set_status(QString::from("Сначала выберите сборку"));
+                .set_status(QString::from(tr("Select a build first")));
             return;
         }
         if *self.busy() {
@@ -534,14 +626,14 @@ impl qobject::Backend {
         let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
         worker::search_mods(&rt, root, tx, build, query);
         self.as_mut()
-            .set_status(QString::from("Загружаю моды с Modrinth…"));
+            .set_status(QString::from(tr("Loading mods from Modrinth…")));
     }
 
     pub fn install_mods(mut self: Pin<&mut Self>, slugs_json: &QString) {
         let build = self.selected_instance().to_string();
         if build.is_empty() {
             self.as_mut()
-                .set_status(QString::from("Сначала выберите сборку"));
+                .set_status(QString::from(tr("Select a build first")));
             return;
         }
         if *self.busy() {
@@ -551,13 +643,13 @@ impl qobject::Backend {
             Ok(slugs) => slugs,
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Ошибка списка модов: {error}")));
+                    .set_status(QString::from(tf("Mod list error: {0}", &[&error])));
                 return;
             }
         };
         if slugs.is_empty() {
             self.as_mut()
-                .set_status(QString::from("Не выбрано ни одного мода"));
+                .set_status(QString::from(tr("No mod selected")));
             return;
         }
         let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
@@ -565,7 +657,7 @@ impl qobject::Backend {
         self.as_mut().set_busy(true);
         self.as_mut().set_progress(0.0);
         self.as_mut()
-            .set_status(QString::from("Установка выбранных модов…"));
+            .set_status(QString::from(tr("Installing selected mods…")));
     }
 
     pub fn refresh_mods(mut self: Pin<&mut Self>) {
@@ -577,7 +669,7 @@ impl qobject::Backend {
         let build_name = self.selected_instance().to_string();
         if build_name.is_empty() {
             self.as_mut()
-                .set_status(QString::from("Сначала выберите сборку"));
+                .set_status(QString::from(tr("Select a build first")));
             return;
         }
         let root = RootPaths::new(self.as_ref().rust().root.clone());
@@ -585,15 +677,15 @@ impl qobject::Backend {
             Ok(build) => build,
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
                 return;
             }
         };
         let dir = build.mods_dir(&root);
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.as_mut().set_status(QString::from(format!(
-                "Не удалось создать {}: {error}",
-                dir.display()
+            self.as_mut().set_status(QString::from(tf(
+                "Cannot create {0}: {1}",
+                &[&dir.display(), &error],
             )));
             return;
         }
@@ -608,10 +700,10 @@ impl qobject::Backend {
         match spawned {
             Ok(_) => self
                 .as_mut()
-                .set_status(QString::from("Открыта папка модов")),
-            Err(error) => self.as_mut().set_status(QString::from(format!(
-                "Не удалось открыть {}: {error}",
-                dir.display()
+                .set_status(QString::from(tr("Mods folder opened"))),
+            Err(error) => self.as_mut().set_status(QString::from(tf(
+                "Cannot open {0}: {1}",
+                &[&dir.display(), &error],
             ))),
         }
     }
@@ -627,7 +719,7 @@ impl qobject::Backend {
             Ok(build) => build,
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
                 return;
             }
         };
@@ -635,24 +727,19 @@ impl qobject::Backend {
             Ok(()) => {
                 self.as_mut().reload_mods();
                 self.as_mut()
-                    .set_status(QString::from(format!("Удалён мод {file}")));
+                    .set_status(QString::from(tf("Mod {0} removed", &[&file])));
             }
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Ошибка: {error:#}")));
+                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
             }
         }
     }
 
     pub fn apply_memory(mut self: Pin<&mut Self>, mb: i32) {
-        let mb = mb.clamp(512, 65536);
+        let max = *self.max_memory_mb();
+        let mb = mb.clamp(512, max.max(512));
         self.as_mut().set_memory_mb(mb);
-        self.as_mut().persist();
-    }
-
-    pub fn apply_resolution(mut self: Pin<&mut Self>, width: i32, height: i32) {
-        self.as_mut().set_res_width(width.clamp(320, 16384));
-        self.as_mut().set_res_height(height.clamp(240, 16384));
         self.as_mut().persist();
     }
 
@@ -667,15 +754,71 @@ impl qobject::Backend {
         self.as_mut().refresh();
     }
 
+    pub fn apply_jobs(mut self: Pin<&mut Self>, jobs: i32) {
+        self.as_mut().set_jobs(jobs.clamp(1, 64));
+        self.as_mut().persist();
+    }
+
+    pub fn apply_accent(mut self: Pin<&mut Self>, value: &QString) {
+        let raw = value.to_string();
+        let mut config = self.as_ref().rust().config.clone();
+        if let Err(error) = config.set("accent", raw.trim()) {
+            self.as_mut()
+                .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
+            return;
+        }
+        let stored = config.accent.clone().unwrap_or_default();
+        self.as_mut().rust_mut().config = config;
+        self.as_mut().set_accent(QString::from(stored.as_str()));
+        self.as_mut().persist();
+    }
+
+    pub fn apply_language(mut self: Pin<&mut Self>, pref: &QString) {
+        let raw = pref.to_string();
+        let Some(language) = Language::parse(&raw) else {
+            self.as_mut()
+                .set_status(QString::from(tf("invalid value for --language: {0}", &[&raw])));
+            return;
+        };
+        let resolved = i18n::init(language);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.config.language = language;
+        }
+        self.as_mut().set_language(QString::from(resolved.code()));
+        self.as_mut().set_language_pref(QString::from(language.as_str()));
+        self.as_mut().persist();
+        crate::boot::set_language(resolved.code());
+    }
+
+    pub fn open_data_dir(mut self: Pin<&mut Self>) {
+        let dir = self.as_ref().rust().root.clone();
+        self.as_mut().open_dir(dir);
+    }
+
+    pub fn open_instance_dir(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if name.is_empty() {
+            self.as_mut()
+                .set_status(QString::from(tr("Select a build first")));
+            return;
+        }
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let dir = root.instance_dir(&name);
+        self.as_mut().open_dir(dir);
+    }
+
     pub fn set_user(mut self: Pin<&mut Self>, name: &QString) {
         let name = name.to_string();
         let trimmed = name.trim();
         if trimmed.is_empty() {
             self.as_mut()
-                .set_status(QString::from("Имя игрока не может быть пустым"));
+                .set_status(QString::from(tr("Player name cannot be empty")));
             return;
         }
         self.as_mut().set_user_name(QString::from(trimmed));
+        let uuid = runa_core::auth::offline::offline_uuid(trimmed);
+        self.as_mut().set_player_uuid(QString::from(uuid.as_str()));
         self.as_mut().persist();
     }
 
@@ -701,7 +844,7 @@ impl qobject::Backend {
         self.as_mut().persist();
         self.as_mut().reload_instances(None);
         self.as_mut()
-            .set_status(QString::from("Каталог данных изменён"));
+            .set_status(QString::from(tr("Data directory changed")));
     }
 
     pub fn refresh_net(self: Pin<&mut Self>) {
@@ -728,14 +871,14 @@ impl qobject::Backend {
                 self.as_mut().publish_net();
                 self.as_mut()
                     .set_status(QString::from(if config.zerotier_network.is_some() {
-                        "Сеть ZeroTier выбрана"
+                        tr("ZeroTier network selected")
                     } else {
-                        "Сеть ZeroTier не выбрана"
+                        tr("ZeroTier network cleared")
                     }));
             }
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Некорректный network ID: {error:#}")));
+                    .set_status(QString::from(tf("Invalid network ID: {0}", &[&format!("{error:#}")])));
             }
         }
     }
@@ -748,7 +891,7 @@ impl qobject::Backend {
             Ok(network) => network,
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Некорректный network ID: {error:#}")));
+                    .set_status(QString::from(tf("Invalid network ID: {0}", &[&format!("{error:#}")])));
                 return;
             }
         };
@@ -764,7 +907,7 @@ impl qobject::Backend {
         worker::net_action(&rt, tx, NetRequest::Join(network.clone()));
         self.as_mut().set_net_busy(true);
         self.as_mut()
-            .set_status(QString::from(format!("Подключение к сети {network}…")));
+            .set_status(QString::from(tf("Joining network {0}…", &[&network])));
     }
 
     pub fn prepare_network(mut self: Pin<&mut Self>, id: &QString, port: i32) {
@@ -775,7 +918,7 @@ impl qobject::Backend {
             Ok(network) => network,
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Некорректный network ID: {error:#}")));
+                    .set_status(QString::from(tf("Invalid network ID: {0}", &[&format!("{error:#}")])));
                 return;
             }
         };
@@ -786,7 +929,7 @@ impl qobject::Backend {
             Some(port) => port,
             None => {
                 self.as_mut()
-                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                    .set_status(QString::from(tr("Port must be in range 1..65535")));
                 return;
             }
         };
@@ -802,7 +945,7 @@ impl qobject::Backend {
         worker::net_action(&rt, tx, NetRequest::Prepare { network, port });
         self.as_mut().set_net_busy(true);
         self.as_mut()
-            .set_status(QString::from("Подготовка сети и правил nftables…"));
+            .set_status(QString::from(tr("Preparing network and nftables rules…")));
     }
 
     pub fn update_port(mut self: Pin<&mut Self>, port: i32) {
@@ -816,15 +959,16 @@ impl qobject::Backend {
             Some(port) => port,
             None => {
                 self.as_mut()
-                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                    .set_status(QString::from(tr("Port must be in range 1..65535")));
                 return;
             }
         };
         let (rt, tx) = self.as_ref().net_handle();
         worker::net_action(&rt, tx, NetRequest::UpdatePort(port));
         self.as_mut().set_net_busy(true);
-        self.as_mut().set_status(QString::from(format!(
-            "Обновление правила Runa на порт {port}…"
+        self.as_mut().set_status(QString::from(tf(
+            "Updating Runa rule to port {0}…",
+            &[&port],
         )));
     }
 
@@ -836,7 +980,7 @@ impl qobject::Backend {
         worker::net_action(&rt, tx, NetRequest::Reset);
         self.as_mut().set_net_busy(true);
         self.as_mut()
-            .set_status(QString::from("Сброс настроек Runa…"));
+            .set_status(QString::from(tr("Resetting Runa settings…")));
     }
 
     pub fn apply_zerotier_port(mut self: Pin<&mut Self>, port: i32) {
@@ -847,7 +991,7 @@ impl qobject::Backend {
             Some(port) => port,
             None => {
                 self.as_mut()
-                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                    .set_status(QString::from(tr("Port must be in range 1..65535")));
                 return;
             }
         };
@@ -882,7 +1026,7 @@ impl qobject::Backend {
             Some(port) => port,
             None => {
                 self.as_mut()
-                    .set_status(QString::from("Порт должен быть в диапазоне 1..65535"));
+                    .set_status(QString::from(tr("Port must be in range 1..65535")));
                 return;
             }
         };
@@ -891,7 +1035,7 @@ impl qobject::Backend {
             Ok(server) => server,
             Err(error) => {
                 self.as_mut()
-                    .set_status(QString::from(format!("Сервер не сохранён: {error:#}")));
+                    .set_status(QString::from(tf("Server not saved: {0}", &[&format!("{error:#}")])));
                 return;
             }
         };
@@ -907,11 +1051,12 @@ impl qobject::Backend {
                 }
                 self.as_mut().publish_net();
                 self.as_mut()
-                    .set_status(QString::from(format!("Сервер {} сохранён", server.name)));
+                    .set_status(QString::from(tf("Server {0} saved", &[&server.name])));
             }
             Err(error) => {
-                self.as_mut().set_status(QString::from(format!(
-                    "Ошибка сохранения сервера: {error:#}"
+                self.as_mut().set_status(QString::from(tf(
+                    "Server save error: {0}",
+                    &[&format!("{error:#}")],
                 )));
             }
         }
@@ -936,11 +1081,12 @@ impl qobject::Backend {
                 }
                 self.as_mut().publish_net();
                 self.as_mut()
-                    .set_status(QString::from(format!("Сервер {} удалён", removed.name)));
+                    .set_status(QString::from(tf("Server {0} removed", &[&removed.name])));
             }
             Err(error) => {
-                self.as_mut().set_status(QString::from(format!(
-                    "Ошибка сохранения сервера: {error:#}"
+                self.as_mut().set_status(QString::from(tf(
+                    "Server save error: {0}",
+                    &[&format!("{error:#}")],
                 )));
             }
         }
@@ -966,8 +1112,9 @@ impl qobject::Backend {
         let (rt, tx) = self.as_ref().net_handle();
         worker::net_action(&rt, tx, NetRequest::UpdatePort(port));
         self.as_mut().set_net_busy(true);
-        self.as_mut().set_status(QString::from(format!(
-            "Обновление правила Runa на порт {port}…"
+        self.as_mut().set_status(QString::from(tf(
+            "Updating Runa rule to port {0}…",
+            &[&port],
         )));
     }
 
@@ -1039,7 +1186,7 @@ impl qobject::Backend {
                     self.as_mut().set_busy(false);
                     self.as_mut().set_progress(0.0);
                     self.as_mut()
-                        .set_status(QString::from(format!("Игра завершилась (код {code})")));
+                        .set_status(QString::from(tf("Game exited (code {0})", &[&code])));
                     self.as_mut().publish_net();
                     self.as_mut().refresh_net();
                 }
@@ -1054,7 +1201,7 @@ impl qobject::Backend {
                     let json = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
                     self.as_mut().set_mod_results_json(QString::from(&json));
                     self.as_mut()
-                        .set_status(QString::from(format!("Найдено модов: {count}")));
+                        .set_status(QString::from(tf("Mods found: {0}", &[&count])));
                 }
                 Event::ModsChanged => {
                     self.as_mut().reload_mods();
@@ -1141,8 +1288,9 @@ impl qobject::Backend {
         }
         self.as_mut().publish_net();
         if !prepared {
-            self.as_mut().set_status(QString::from(format!(
-                "Open to LAN обнаружен на порту {port}; сеть Runa не подготовлена"
+            self.as_mut().set_status(QString::from(tf(
+                "Open to LAN detected on port {0}; Runa network is not prepared",
+                &[&port],
             )));
             return;
         }
@@ -1153,12 +1301,14 @@ impl qobject::Backend {
             let (rt, tx) = self.as_ref().net_handle();
             worker::net_action(&rt, tx, NetRequest::UpdatePort(port));
             self.as_mut().set_net_busy(true);
-            self.as_mut().set_status(QString::from(format!(
-                "Автообновление правила Runa на порт {port}…"
+            self.as_mut().set_status(QString::from(tf(
+                "Auto-updating Runa rule to port {0}…",
+                &[&port],
             )));
         } else {
-            self.as_mut().set_status(QString::from(format!(
-                "Обнаружен Open to LAN на порту {port}. Подтвердите обновление правила Runa."
+            self.as_mut().set_status(QString::from(tf(
+                "Open to LAN detected on port {0}. Confirm updating the Runa rule.",
+                &[&port],
             )));
         }
     }
@@ -1168,7 +1318,7 @@ impl qobject::Backend {
         let build = self.selected_instance().to_string();
         if build.is_empty() {
             self.as_mut()
-                .set_status(QString::from("Сначала выберите или создайте сборку"));
+                .set_status(QString::from(tr("Select or create a build first")));
             return;
         }
         if *self.busy() {
@@ -1177,10 +1327,8 @@ impl qobject::Backend {
 
         let settings = LaunchSettings {
             memory_mb: (*self.memory_mb()).max(0) as u32,
-            resolution: Some((
-                (*self.res_width()).clamp(1, 16384) as u32,
-                (*self.res_height()).clamp(1, 16384) as u32,
-            )),
+            // Window size is managed by Minecraft itself (options.txt).
+            resolution: None,
             extra_jvm_args: Vec::new(),
         };
         let user = self.user_name().to_string();
@@ -1219,6 +1367,33 @@ impl qobject::Backend {
             RootPaths::new(rust.root.clone()),
             rust.config.jobs.max(1),
         )
+    }
+
+    /// Open a folder in the system file manager.
+    fn open_dir(mut self: Pin<&mut Self>, dir: PathBuf) {
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.as_mut().set_status(QString::from(tf(
+                "Cannot create {0}: {1}",
+                &[&dir.display(), &error],
+            )));
+            return;
+        }
+        let spawned = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg(&dir).spawn()
+        } else if cfg!(windows) {
+            std::process::Command::new("explorer").arg(&dir).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(&dir).spawn()
+        };
+        match spawned {
+            Ok(_) => self
+                .as_mut()
+                .set_status(QString::from(tf("Opened folder {0}", &[&dir.display()]))),
+            Err(error) => self.as_mut().set_status(QString::from(tf(
+                "Cannot open {0}: {1}",
+                &[&dir.display(), &error],
+            ))),
+        }
     }
 
     /// Reload builds from disk and keep (or change) the selection.
@@ -1323,10 +1498,9 @@ impl qobject::Backend {
         };
         config.user = self.user_name().to_string();
         config.memory_mb = (*self.memory_mb()).max(0) as u32;
-        config.width = (*self.res_width()).clamp(1, 16384) as u32;
-        config.height = (*self.res_height()).clamp(1, 16384) as u32;
         config.with_assets = *self.with_assets();
         config.snapshots = *self.snapshots();
+        config.jobs = (*self.jobs()).clamp(1, 64) as usize;
 
         if let Err(error) = config.save() {
             eprintln!("runa-gui: cannot save settings: {error}");

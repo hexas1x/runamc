@@ -4,9 +4,15 @@
 //! built from `gui/` and links `runa-core` as a library, never through the CLI.
 
 mod backend;
+mod boot;
+mod theme;
 mod worker;
 
 fn main() {
+    use runa_core::i18n::{self, tf, tr};
+
+    let startup_config = runa_core::config::Config::load();
+    let resolved = i18n::init(startup_config.language);
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--version" || argument == "-V" {
@@ -14,10 +20,10 @@ fn main() {
             return;
         }
         if argument == "--help" || argument == "-h" {
-            println!("Runa GUI — обёртка над runa-core");
-            println!("Использование: runa-gui [--version] [--help]");
-            println!("Каталог данных задаётся переменной RUNA_ROOT (или RUNA_DATA).");
-            println!("Аргументы: [сборка] [--user ИМЯ] [--no-assets]");
+            println!("{}", tr("Runa GUI — wrapper over runa-core"));
+            println!("{}", tr("Usage: runa-gui [--version] [--help]"));
+            println!("{}", tr("Data directory is set by RUNA_ROOT (or RUNA_DATA)."));
+            println!("{}", tr("Arguments: [build] [--user NAME] [--no-assets]"));
             return;
         }
         if argument == "--user" {
@@ -31,7 +37,7 @@ fn main() {
             continue;
         }
         if argument.starts_with('-') {
-            eprintln!("неизвестный аргумент: {argument}");
+            eprintln!("{}", tf("unknown argument: {0}", &[&argument]));
             std::process::exit(2);
         }
         // A bare build name starts that build as soon as the list loads.
@@ -44,8 +50,10 @@ fn main() {
     }
 
     let mut app = cxx_qt_lib::QGuiApplication::new();
-    let mut engine = cxx_qt_lib::QQmlApplicationEngine::new();
+    boot::install_font();
+    boot::set_language(resolved.code());
 
+    let mut engine = cxx_qt_lib::QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
         engine.load(&cxx_qt_lib::QUrl::from("qrc:/qt/qml/Runa/qml/Main.qml"));
     }

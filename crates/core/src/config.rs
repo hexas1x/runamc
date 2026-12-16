@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Language;
 use crate::paths;
 
 /// Default offline username when nothing is configured.
@@ -23,6 +24,10 @@ pub struct Config {
     pub jobs: usize,
     pub with_assets: bool,
     pub snapshots: bool,
+    /// UI accent colour as `#rrggbb`; `None` keeps the built-in default.
+    pub accent: Option<String>,
+    /// UI language: `auto` follows the system locale, or `en` / `ru`.
+    pub language: Language,
     /// Selected ZeroTier network ID (16 hex chars).
     pub zerotier_network: Option<String>,
     /// Default Minecraft TCP port for Runa's firewall rule.
@@ -42,6 +47,8 @@ impl Default for Config {
             jobs: 8,
             with_assets: true,
             snapshots: false,
+            accent: None,
+            language: Language::Auto,
             zerotier_network: None,
             zerotier_port: crate::net::DEFAULT_MINECRAFT_PORT,
             zerotier_auto_prepare: false,
@@ -100,6 +107,17 @@ impl Config {
             "jobs" => self.jobs = parse::<usize>(value, "jobs")?.max(1),
             "assets" | "with_assets" | "withAssets" => self.with_assets = parse_bool(value)?,
             "snapshots" => self.snapshots = parse_bool(value)?,
+            "accent" => {
+                self.accent = if value.trim().is_empty() {
+                    None
+                } else {
+                    Some(normalize_accent(value)?)
+                }
+            }
+            "language" | "lang" | "locale" => {
+                self.language = Language::parse(value)
+                    .ok_or_else(|| anyhow::anyhow!("language must be auto, en or ru"))?;
+            }
             "zerotierNetwork" | "zerotier_network" => {
                 self.zerotier_network = if value.trim().is_empty() {
                     None
@@ -114,6 +132,11 @@ impl Config {
             other => anyhow::bail!("unknown setting: {other}"),
         }
         Ok(())
+    }
+
+    /// Effective UI language (manual choice or system locale).
+    pub fn resolved_language(&self) -> crate::i18n::Resolved {
+        self.language.resolve()
     }
 
     /// Per-launch knobs derived from the saved settings.
@@ -136,6 +159,8 @@ impl Config {
             ("jobs".into(), self.jobs.to_string()),
             ("withAssets".into(), self.with_assets.to_string()),
             ("snapshots".into(), self.snapshots.to_string()),
+            ("accent".into(), self.accent.clone().unwrap_or_default()),
+            ("language".into(), self.language.as_str().to_string()),
             (
                 "zerotierNetwork".into(),
                 self.zerotier_network.clone().unwrap_or_default(),
@@ -167,6 +192,20 @@ fn parse_bool(value: &str) -> Result<bool> {
     }
 }
 
+/// Accept `#rgb` / `#rrggbb` and store it lower-case with a leading `#`.
+fn normalize_accent(value: &str) -> Result<String> {
+    let raw = value.trim().trim_start_matches('#');
+    let expanded = match raw.len() {
+        3 => raw.chars().flat_map(|ch| [ch, ch]).collect::<String>(),
+        6 => raw.to_string(),
+        _ => anyhow::bail!("accent must be #rgb or #rrggbb, got {value}"),
+    };
+    if !expanded.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        anyhow::bail!("accent must be a hex colour, got {value}");
+    }
+    Ok(format!("#{}", expanded.to_ascii_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,14 +219,19 @@ mod tests {
         config.set("zerotierNetwork", "8056C2E21C000001").unwrap();
         config.set("zerotierPort", "25566").unwrap();
         config.set("zerotierAutoPrepare", "true").unwrap();
+        config.set("accent", "#ABC").unwrap();
+        config.set("language", "ru").unwrap();
         assert_eq!(config.user, "Steve");
+        assert_eq!(config.language, Language::Ru);
         assert_eq!(config.memory_mb, 8192);
         assert!(!config.with_assets);
         assert_eq!(config.zerotier_network.as_deref(), Some("8056c2e21c000001"));
         assert_eq!(config.zerotier_port, 25566);
         assert!(config.zerotier_auto_prepare);
+        assert_eq!(config.accent.as_deref(), Some("#aabbcc"));
         assert!(config.set("zerotierNetwork", "bad").is_err());
         assert!(config.set("zerotierPort", "0").is_err());
+        assert!(config.set("accent", "mint").is_err());
         assert!(config.set("nope", "1").is_err());
     }
 

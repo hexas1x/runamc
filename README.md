@@ -23,7 +23,7 @@ CLI и GUI используют одно ядро и общий каталог �
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
 ```
 
-Скрипт всегда ставит `runa` в `~/.local/bin`, затем отдельно спрашивает, устанавливать ли GUI (`runa-gui` с ярлыком в меню приложений) и helper для игры по сети. Для неинтерактивной установки есть флаги `--gui`/`--no-gui` и `--helper`/`--no-helper`. Если в выбранном релизе нет GUI или helper, установщик предупредит и поставит доступные компоненты. Версию и каталог можно задать: `--version v0.1.7`, `--prefix /usr/local`, удалить — `--uninstall`. Для GUI нужен Qt 6/QML, для helper — `nftables` и `polkit`; ZeroTier ставится отдельно.
+Скрипт всегда ставит `runa` в `~/.local/bin`, затем отдельно спрашивает, устанавливать ли GUI (`runa-gui` с ярлыком в меню приложений) и helper для игры по сети. Для неинтерактивной установки есть флаги `--gui`/`--no-gui` и `--helper`/`--no-helper`. Если в выбранном релизе нет GUI или helper, установщик предупредит и поставит доступные компоненты. Версию и каталог можно задать: `--version v0.1.8`, `--prefix /usr/local`, удалить — `--uninstall`. Для GUI нужен Qt 6/QML, для helper — `nftables` и `polkit`; ZeroTier ставится отдельно.
 
 ### Сборка
 
@@ -88,7 +88,7 @@ Prebuilt CLI, GUI and helper from the latest release:
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
 ```
 
-The script always installs `runa` into `~/.local/bin`, then asks separately whether to install the GUI (`runa-gui` with a desktop entry) and the optional network helper. For non-interactive installs use `--gui`/`--no-gui` and `--helper`/`--no-helper`. If the selected release lacks the GUI or helper, the installer warns and installs the available components. Options: `--version v0.1.7`, `--prefix /usr/local`, `--uninstall`. The GUI needs the Qt 6/QML runtime; the helper needs `nftables` and `polkit`; ZeroTier is installed separately.
+The script always installs `runa` into `~/.local/bin`, then asks separately whether to install the GUI (`runa-gui` with a desktop entry) and the optional network helper. For non-interactive installs use `--gui`/`--no-gui` and `--helper`/`--no-helper`. If the selected release lacks the GUI or helper, the installer warns and installs the available components. Options: `--version v0.1.8`, `--prefix /usr/local`, `--uninstall`. The GUI needs the Qt 6/QML runtime; the helper needs `nftables` and `polkit`; ZeroTier is installed separately.
 
 ### Build
 

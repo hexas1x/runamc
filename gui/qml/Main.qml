@@ -6,39 +6,38 @@ import Runa 1.0
 ApplicationWindow {
     id: window
 
-    width: 1080
-    height: 760
-    minimumWidth: 920
-    minimumHeight: 660
+    width: 1200
+    height: 800
+    minimumWidth: 1000
+    minimumHeight: 680
     visible: true
-    title: "Runa — offline Minecraft launcher"
-    color: palette.window
+    color: Theme.bg
+    title: qsTr("Runa — offline Minecraft launcher")
+    flags: Qt.Window | Qt.FramelessWindowHint
 
+    property int page: 0
+    property string logOpen: ""
     property string createLoader: "vanilla"
-    property int pendingVersion: 0
-    property string currentTab: "builds"
+    property bool maximized: visibility === Window.Maximized
+    property string pendingRemove: ""
+    property var versionChoices: []
+
+    readonly property var pageIds: ["home", "library", "mods", "friends", "settings"]
+    readonly property var pageNames: [qsTr("Home"), qsTr("Builds"), qsTr("Mods"), qsTr("Friends"), qsTr("Settings")]
+    readonly property string pageId: pageIds[page]
+    readonly property string selectedBuild: api.selectedInstance
+    readonly property var build: selectedBuild !== "" ? window.findBuild(selectedBuild) : ({})
 
     Backend { id: api }
+
     ListModel { id: buildsModel }
     ListModel { id: versionsModel }
     ListModel { id: modsModel }
     ListModel { id: modResultsModel }
     ListModel { id: pendingModel }
 
-    QtObject {
-        id: palette
-        readonly property color window: "#0c1015"
-        readonly property color panel: "#111821"
-        readonly property color surface: "#151d26"
-        readonly property color line: "#1b232d"
-        readonly property color text: "#dbe4ec"
-        readonly property color muted: "#8091a2"
-        readonly property color accent: "#6ee7a8"
-        readonly property int radius: 12
-    }
-
     Timer {
-        interval: 150
+        interval: 160
         running: true
         repeat: true
         onTriggered: api.poll()
@@ -50,12 +49,34 @@ ApplicationWindow {
         function onVersionsJsonChanged() { window.reloadVersions(); }
         function onModsJsonChanged() { window.reloadMods(); }
         function onModResultsJsonChanged() { window.reloadModResults(); }
-        function onLogTextChanged() {
-            logFlick.contentY = Math.max(0, logFlick.contentHeight - logFlick.height);
+        function onStatusChanged() {
+            if (api.status !== "")
+                toast.show(api.status, false);
         }
+        function onLogTextChanged() { logView.scrollToBottom(); }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    function findBuild(name) {
+        for (var i = 0; i < buildsModel.count; ++i) {
+            var row = buildsModel.get(i);
+            if (row.name === name)
+                return row;
+        }
+        return ({});
+    }
+
+    function installedCount() {
+        var total = 0;
+        for (var i = 0; i < buildsModel.count; ++i)
+            if (buildsModel.get(i).installed === true)
+                total += 1;
+        return total;
     }
 
     function reloadBuilds() {
+        var keep = selectedBuild;
         buildsModel.clear();
         try {
             var rows = JSON.parse(api.instancesJson);
@@ -66,14 +87,23 @@ ApplicationWindow {
         } catch (error) {
             console.warn("bad instances json", error);
         }
+        if (keep !== api.selectedInstance && api.selectedInstance !== "")
+            return;
+        if (buildsModel.count > 0 && api.selectedInstance === "")
+            api.selectInstance(buildsModel.get(0).name);
     }
 
     function reloadVersions() {
         versionsModel.clear();
         try {
             var rows = JSON.parse(api.versionsJson);
-            for (var i = 0; i < rows.length; ++i)
+            var choices = [];
+            for (var i = 0; i < rows.length; ++i) {
                 versionsModel.append(rows[i]);
+                if (rows[i].release === true || rows[i].type === "release")
+                    choices.push(rows[i].id);
+            }
+            window.versionChoices = choices;
         } catch (error) {
             console.warn("bad versions json", error);
         }
@@ -101,1216 +131,828 @@ ApplicationWindow {
         }
     }
 
-    function pendingIndex(slug) {
-        for (var i = 0; i < pendingModel.count; ++i) {
-            if (pendingModel.get(i).slug === slug)
-                return i;
-        }
-        return -1;
-    }
-
-    function pendingContains(slug) {
-        return pendingIndex(slug) >= 0;
-    }
-
-    function togglePending(slug, title) {
-        var index = pendingIndex(slug);
+    function showPage(id) {
+        var index = pageIds.indexOf(id);
         if (index >= 0)
-            pendingModel.remove(index);
-        else
-            pendingModel.append({ slug: slug, title: title });
-        pendingVersion++;
+            page = index;
     }
 
-    function clearPending() {
-        pendingModel.clear();
-        pendingVersion++;
+    function toast(message, critical) {
+        toastItem.show(message, critical === true);
     }
 
-    ColumnLayout {
+    function playBuild(name) {
+        if (name === "")
+            return;
+        api.selectInstance(name);
+        api.playSelected();
+        logOpen = "log";
+    }
+
+    function installBuild(name) {
+        if (name === "")
+            return;
+        api.selectInstance(name);
+        api.installSelected();
+    }
+
+    Item {
+        id: stage
         anchors.fill: parent
-        anchors.margins: 14
-        spacing: 10
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            RButton {
-                text: "Сборки"
-                compact: true
-                tone: window.currentTab === "builds" ? "primary" : "ghost"
-                onClicked: window.currentTab = "builds"
-            }
-            RButton {
-                text: "Друзья"
-                compact: true
-                tone: window.currentTab === "friends" ? "primary" : "ghost"
-                onClicked: window.currentTab = "friends"
-            }
-            Item { Layout.fillWidth: true }
-        }
+    // ------------------------------------------------------------ background
+    RAmbient {
+        anchors.fill: parent
+        opacity: 0.9
+    }
 
-        RowLayout {
-            visible: window.currentTab === "builds"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 14
+    Item {
+        id: shell
+        anchors.fill: parent
 
-            // ---- sidebar: builds -------------------------------------------
-        Rectangle {
-            Layout.fillHeight: true
-            Layout.preferredWidth: 274
-            radius: palette.radius
-            color: palette.panel
-            border.width: 1
-            border.color: palette.line
+        // ---------------------------------------------------------- titlebar
+        Item {
+            id: titleBar
+            width: parent.width
+            height: 46
+            z: 10
 
-            ColumnLayout {
+            MouseArea {
                 anchors.fill: parent
-                anchors.margins: 14
+                onPressed: window.startSystemMove()
+                onDoubleClicked: window.visibility = window.maximized
+                    ? Window.Windowed : Window.Maximized
+            }
+
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 18
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 10
 
-                RowLayout {
-                    Layout.fillWidth: true
+                Rectangle {
+                    width: 24
+                    height: 24
+                    radius: 7
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: Theme.accent }
+                        GradientStop { position: 1; color: Qt.hsla((Theme.accent.hslHue + 0.1) % 1.0, 0.65, 0.55, 1) }
+                    }
                     Text {
-                        text: "Runa"
-                        color: palette.text
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                    }
-                    Item { Layout.fillWidth: true }
-                    Text {
-                        text: buildsModel.count + " сбор."
-                        color: palette.muted
-                        font.pixelSize: 11
+                        anchors.centerIn: parent
+                        text: "R"
+                        color: Theme.accentText
+                        font.pixelSize: 14
+                        font.weight: Font.ExtraBold
                     }
                 }
+                Text {
+                    text: "Runa"
+                    color: Theme.text
+                    font.pixelSize: Theme.fontLg
+                    font.weight: Font.Bold
+                    font.letterSpacing: 0.2
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                RBadge {
+                    text: "OFFLINE"
+                    small: true
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
 
-                RButton {
-                    text: "Новая сборка"
-                    tone: "primary"
-                    compact: true
-                    Layout.fillWidth: true
-                    enabled: !api.busy
-                    onClicked: {
-                        createError.text = "";
-                        createDialog.open();
+            Text {
+                id: pageTitle
+                anchors.centerIn: parent
+                text: window.pageNames[window.page]
+                color: Theme.dim
+                font.pixelSize: Theme.fontSm
+                font.weight: Font.Medium
+                opacity: 1
+                transform: Translate {
+                    id: pageTitleShift
+                    y: 0
+                }
+                ParallelAnimation {
+                    id: pageTitleReveal
+                    NumberAnimation {
+                        target: pageTitle
+                        property: "opacity"
+                        from: 0
+                        to: 1
+                        duration: Theme.durMid
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: pageTitleShift
+                        property: "y"
+                        from: 5
+                        to: 0
+                        duration: Theme.durMid
+                        easing.type: Easing.OutCubic
                     }
                 }
+                Connections {
+                    target: window
+                    function onPageChanged() { pageTitleReveal.restart(); }
+                }
+            }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    RButton {
-                        text: "Обновить"
-                        compact: true
-                        Layout.fillWidth: true
-                        enabled: !api.busy
-                        onClicked: api.refresh()
-                    }
-                    RButton {
-                        text: api.snapshots ? "Снапшоты: вкл" : "Снапшоты: выкл"
-                        tone: api.snapshots ? "secondary" : "ghost"
-                        compact: true
-                        Layout.fillWidth: true
-                        enabled: !api.busy
-                        onClicked: api.applySnapshots(!api.snapshots)
-                    }
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                RIconButton {
+                    icon: "minimize"
+                    iconSize: 14
+                    onClicked: window.showMinimized()
+                }
+                RIconButton {
+                    icon: window.maximized ? "restore" : "maximize"
+                    iconSize: 13
+                    onClicked: window.visibility = window.maximized
+                        ? Window.Windowed : Window.Maximized
+                }
+                RIconButton {
+                    icon: "close"
+                    tone: "danger"
+                    iconSize: 14
+                    onClicked: window.close()
+                }
+            }
+        }
+        // ----------------------------------------------------------- sidebar
+        Rectangle {
+            id: sidebar
+            anchors.top: titleBar.bottom
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            width: 224
+            color: Qt.rgba(Theme.surface.r, Theme.surface.g, Theme.surface.b, 0.55)
+            border.width: 0
+
+            Rectangle {
+                anchors.right: parent.right
+                width: 1
+                height: parent.height
+                color: Theme.border
+                opacity: 0.8
+            }
+
+            Column {
+                id: navColumn
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.topMargin: 10
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 3
+
+                Text {
+                    text: qsTr("GAME")
+                    color: Theme.dim
+                    font.pixelSize: Theme.fontXs
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 1.1
+                    leftPadding: 10
+                    topPadding: 6
+                    bottomPadding: 4
+                }
+                RNavItem {
+                    width: parent.width
+                    icon: "home"
+                    label: qsTr("Home")
+                    active: window.page === 0
+                    onClicked: window.page = 0
+                }
+                RNavItem {
+                    width: parent.width
+                    icon: "grid"
+                    label: qsTr("Builds")
+                    hint: buildsModel.count > 0 ? String(buildsModel.count) : ""
+                    active: window.page === 1
+                    onClicked: window.page = 1
+                }
+                RNavItem {
+                    width: parent.width
+                    icon: "box"
+                    label: qsTr("Mods")
+                    active: window.page === 2
+                    onClicked: window.page = 2
                 }
 
-                ListView {
-                    id: buildsList
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
+                Text {
+                    text: qsTr("NETWORK")
+                    color: Theme.dim
+                    font.pixelSize: Theme.fontXs
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 1.1
+                    leftPadding: 10
+                    topPadding: 14
+                    bottomPadding: 4
+                }
+                RNavItem {
+                    width: parent.width
+                    icon: "users"
+                    label: qsTr("Friends")
+                    active: window.page === 3
+                    onClicked: window.page = 3
+                }
+
+                Text {
+                    text: qsTr("APPLICATION")
+                    color: Theme.dim
+                    font.pixelSize: Theme.fontXs
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 1.1
+                    leftPadding: 10
+                    topPadding: 14
+                    bottomPadding: 4
+                }
+                RNavItem {
+                    width: parent.width
+                    icon: "gear"
+                    label: qsTr("Settings")
+                    active: window.page === 4
+                    onClicked: window.page = 4
+                }
+            }
+
+            Column {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 12
+                spacing: 8
+
+                Item {
+                    id: busyPanel
+                    width: parent.width
+                    height: api.busy ? 58 : 0
+                    visible: height > 0.5
+                    opacity: api.busy ? 1 : 0
                     clip: true
-                    spacing: 4
-                    model: buildsModel
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                    delegate: Rectangle {
-                        id: buildRow
-                        required property string name
-                        required property string version
-                        required property string loader
-                        required property string loaderVersion
+                    Behavior on height {
+                        NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutQuint }
+                    }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
+                    }
 
-                        width: buildsList.width
-                        height: 54
-                        radius: 8
-                        color: api.selectedInstance === name
-                            ? "#1b2733"
-                            : (rowHover.hovered ? "#141c25" : "transparent")
-                        border.width: api.selectedInstance === name ? 1 : 0
-                        border.color: "#2b3946"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.border
+                        antialiasing: true
 
-                        ColumnLayout {
+                        Column {
                             anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 2
+                            anchors.margins: 10
+                            spacing: 7
+                            Row {
+                                width: parent.width
+                                spacing: 7
+                                RSpinner { size: 12; anchors.verticalCenter: parent.verticalCenter }
+                                Text {
+                                    width: parent.width - 19
+                                    text: api.progressLabel
+                                    color: Theme.text
+                                    font.pixelSize: Theme.fontSm
+                                    elide: Text.ElideRight
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                            RProgressBar {
+                                width: parent.width
+                                value: api.progress
+                                indeterminate: api.progress <= 0.001 || api.progress >= 1
+                            }
+                        }
+                    }
+                }
 
+                Rectangle {
+                    id: profileCard
+                    width: parent.width
+                    height: 62
+                    radius: Theme.radiusMd
+                    color: profileHover.hovered || window.page === 4
+                        ? Theme.surfaceAlt : Theme.surface
+                    border.width: 1
+                    border.color: window.page === 4 ? Theme.borderHi : Theme.border
+                    antialiasing: true
+                    scale: profileTap.pressed ? 0.97 : (profileHover.hovered ? 1.015 : 1)
+
+                    Behavior on color { ColorAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                    Behavior on scale {
+                        SpringAnimation {
+                            spring: Theme.springFastStiff
+                            damping: Theme.springFastDamp
+                            mass: Theme.springMass
+                        }
+                    }
+
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        Rectangle {
+                            width: 34
+                            height: 34
+                            radius: 17
+                            anchors.verticalCenter: parent.verticalCenter
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: Theme.accent }
+                                GradientStop { position: 1; color: Qt.hsla((Theme.accent.hslHue + 0.08) % 1.0, 0.6, 0.5, 1) }
+                            }
                             Text {
-                                Layout.fillWidth: true
-                                text: buildRow.name
-                                color: api.selectedInstance === buildRow.name
-                                    ? palette.accent : palette.text
-                                font.pixelSize: 13
+                                anchors.centerIn: parent
+                                text: api.userName.length > 0
+                                    ? api.userName.charAt(0).toUpperCase() : "?"
+                                color: Theme.accentText
+                                font.pixelSize: 15
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        Column {
+                            width: parent.width - 44
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Text {
+                                width: parent.width
+                                text: api.userName !== "" ? api.userName : qsTr("Unnamed")
+                                color: Theme.text
+                                font.pixelSize: Theme.fontMd
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                             }
                             Text {
-                                text: buildRow.version + " · "
-                                    + (buildRow.loader === "vanilla"
-                                        ? "vanilla"
-                                        : "NeoForge" + (buildRow.loaderVersion ? " " + buildRow.loaderVersion : ""))
-                                color: palette.muted
-                                font.pixelSize: 10
+                                width: parent.width
+                                text: api.playerUuid.substring(0, 8) + "…"
+                                color: Theme.dim
+                                font.pixelSize: Theme.fontXs
                                 elide: Text.ElideRight
                             }
                         }
+                    }
 
-                        HoverHandler {
-                            id: rowHover
-                            cursorShape: Qt.PointingHandCursor
-                        }
-                        TapHandler {
-                            onTapped: api.selectInstance(buildRow.name)
-                        }
+                    HoverHandler { id: profileHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { id: profileTap; onTapped: window.page = 4 }
+                }
+
+            }
+        }
+
+        // ----------------------------------------------------------- content
+        Item {
+            anchors.top: titleBar.bottom
+            anchors.bottom: parent.bottom
+            anchors.left: sidebar.right
+            anchors.right: parent.right
+
+            Item {
+                id: pageHost
+                anchors.fill: parent
+                anchors.leftMargin: 28
+                anchors.rightMargin: 28
+                anchors.topMargin: 8
+                anchors.bottomMargin: 8
+
+                HomePage {
+                    anchors.fill: parent
+                    api: api
+                    app: window
+                    builds: buildsModel
+                    visible: opacity > 0.01
+                    opacity: window.page === 0 ? 1 : 0
+                    enabled: window.page === 0
+                    scale: 0.985 + 0.015 * opacity
+                    transformOrigin: Item.Center
+                    transform: Translate { y: (1 - opacity) * 10 }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
                     }
                 }
 
-                Text {
-                    visible: buildsModel.count === 0
-                    Layout.fillWidth: true
-                    text: "Сборок пока нет. Создайте первую: имя, версия и лоадер."
-                    color: palette.muted
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
+                LibraryPage {
+                    anchors.fill: parent
+                    api: api
+                    app: window
+                    builds: buildsModel
+                    visible: opacity > 0.01
+                    opacity: window.page === 1 ? 1 : 0
+                    enabled: window.page === 1
+                    scale: 0.985 + 0.015 * opacity
+                    transformOrigin: Item.Center
+                    transform: Translate { y: (1 - opacity) * 10 }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+                    }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: palette.line
+                ModsPage {
+                    anchors.fill: parent
+                    api: api
+                    app: window
+                    installed: modsModel
+                    results: modResultsModel
+                    pending: pendingModel
+                    visible: opacity > 0.01
+                    opacity: window.page === 2 ? 1 : 0
+                    enabled: window.page === 2
+                    scale: 0.985 + 0.015 * opacity
+                    transformOrigin: Item.Center
+                    transform: Translate { y: (1 - opacity) * 10 }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+                    }
                 }
 
-                Text {
-                    Layout.fillWidth: true
-                    text: "Конфиг:\n" + api.configPath
-                    color: palette.muted
-                    font.pixelSize: 9
-                    wrapMode: Text.WrapAnywhere
+                FriendsPage {
+                    anchors.fill: parent
+                    api: api
+                    app: window
+                    visible: opacity > 0.01
+                    opacity: window.page === 3 ? 1 : 0
+                    enabled: window.page === 3
+                    scale: 0.985 + 0.015 * opacity
+                    transformOrigin: Item.Center
+                    transform: Translate { y: (1 - opacity) * 10 }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+                    }
+                }
+
+                SettingsPage {
+                    anchors.fill: parent
+                    api: api
+                    app: window
+                    visible: opacity > 0.01
+                    opacity: window.page === 4 ? 1 : 0
+                    enabled: window.page === 4
+                    scale: 0.985 + 0.015 * opacity
+                    transformOrigin: Item.Center
+                    transform: Translate { y: (1 - opacity) * 10 }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+                    }
                 }
             }
         }
 
-        // ---- main pane --------------------------------------------------
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 10
+        // --------------------------------------------------------- log drawer
+        Item {
+            id: logPanel
+            anchors.left: sidebar.right
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: window.logOpen === "log" ? 208 : 0
+            visible: height > 0.5
+            enabled: window.logOpen === "log"
+            clip: true
+            z: 40
 
-            // Selected build header
+            Behavior on height {
+                NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutQuint }
+            }
+
             Rectangle {
-                visible: api.selectedInstance !== ""
-                Layout.fillWidth: true
-                radius: palette.radius
-                color: palette.panel
-                border.width: 1
-                border.color: palette.line
-                implicitHeight: headColumn.implicitHeight + 28
+                anchors.fill: parent
+                color: Qt.rgba(Theme.bgDeep.r, Theme.bgDeep.g, Theme.bgDeep.b, 0.96)
+                border.width: 0
+                opacity: window.logOpen === "log" ? 1 : 0
+                transform: Translate {
+                    y: window.logOpen === "log" ? 0 : 24
+                    Behavior on y {
+                        NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutCubic }
+                    }
+                }
 
-                ColumnLayout {
-                    id: headColumn
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 9
+                Behavior on opacity {
+                    NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+                }
 
-                    RowLayout {
-                        Layout.fillWidth: true
+                Rectangle {
+                    anchors.top: parent.top
+                    width: parent.width
+                    height: 1
+                    color: Theme.borderHi
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 1
+                    height: 42
+                    color: Theme.surface
+
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 20
+                        anchors.rightMargin: 12
                         spacing: 8
+                        RIcon {
+                            name: "terminal"
+                            size: 15
+                            color: Theme.accent
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
                         Text {
+                            text: qsTr("Launch log")
+                            color: Theme.text
+                            font.pixelSize: Theme.fontMd
+                            font.weight: Font.DemiBold
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        RBadge {
+                            text: api.playing ? "RUNNING" : "IDLE"
+                            tone: api.playing ? "ok" : "neutral"
+                            small: true
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Item { width: 8; height: 1 }
+                        Text {
+                            width: parent.width - 320
                             text: api.selectedInstance
-                            color: palette.text
-                            font.pixelSize: 20
-                            font.weight: Font.DemiBold
+                            color: Theme.dim
+                            font.pixelSize: Theme.fontSm
                             elide: Text.ElideRight
-                            Layout.fillWidth: true
+                            anchors.verticalCenter: parent.verticalCenter
                         }
-                        Rectangle {
-                            radius: 6
-                            color: palette.surface
-                            border.width: 1
-                            border.color: palette.line
-                            implicitWidth: verText.implicitWidth + 16
-                            implicitHeight: 22
-                            Text {
-                                id: verText
-                                anchors.centerIn: parent
-                                text: api.selectedVersion
-                                color: palette.muted
-                                font.pixelSize: 10
-                            }
-                        }
-                        Rectangle {
-                            radius: 6
-                            color: palette.surface
-                            border.width: 1
-                            border.color: palette.line
-                            implicitWidth: loaderText.implicitWidth + 16
-                            implicitHeight: 22
-                            Text {
-                                id: loaderText
-                                anchors.centerIn: parent
-                                text: api.selectedLoader === "vanilla" ? "vanilla" : "NeoForge"
-                                color: api.selectedLoader === "vanilla" ? palette.muted : palette.accent
-                                font.pixelSize: 10
-                            }
-                        }
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Папка сборки: " + api.selectedInstancePath
-                        color: palette.muted
-                        font.pixelSize: 10
-                        elide: Text.ElideMiddle
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        RButton {
-                            text: "Установить"
-                            enabled: api.selectedInstance !== "" && !api.busy
-                            onClicked: api.installSelected()
-                        }
-                        RButton {
-                            text: api.playing ? "Игра запущена" : "Играть"
-                            tone: "primary"
-                            enabled: api.selectedInstance !== "" && !api.busy
-                            onClicked: api.playSelected()
-                        }
-                        RButton {
-                            text: "Моды"
-                            compact: true
-                            enabled: api.selectedInstance !== "" && !api.busy
-                            onClicked: {
-                                api.refreshMods();
-                                clearPending();
-                                modsDialog.open();
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                        RButton {
-                            text: "Удалить"
-                            tone: "ghost"
-                            compact: true
-                            enabled: api.selectedInstance !== "" && !api.busy && !api.playing
-                            onClicked: removeDialog.open()
+                        RIconButton {
+                            icon: "close"
+                            iconSize: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: window.logOpen = ""
                         }
                     }
                 }
-            }
-
-            // Placeholder when no build is selected
-            Rectangle {
-                visible: api.selectedInstance === ""
-                Layout.fillWidth: true
-                radius: palette.radius
-                color: palette.panel
-                border.width: 1
-                border.color: palette.line
-                implicitHeight: emptyColumn.implicitHeight + 32
-
-                ColumnLayout {
-                    id: emptyColumn
-                    anchors.fill: parent
-                    anchors.margins: 16
-                    spacing: 8
-                    Text {
-                        text: "Сборки Runa"
-                        color: palette.text
-                        font.pixelSize: 19
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Сборка как в Prism/MultiMC: своё имя, версия Minecraft, лоадер (vanilla или NeoForge) и отдельная папка со всеми мирами, модами, конфигами и шейдерами."
-                        color: palette.muted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Нажмите «Новая сборка» слева. У выбранной сборки кнопка «Моды» открывает установку с Modrinth и папку mods/."
-                        color: palette.muted
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Данные: " + api.rootPath + "/instances/<имя сборки>"
-                        color: palette.muted
-                        font.pixelSize: 10
-                        elide: Text.ElideMiddle
-                    }
-                }
-            }
-
-            // Launch settings (shared with the CLI)
-            Rectangle {
-                Layout.fillWidth: true
-                radius: palette.radius
-                color: palette.panel
-                border.width: 1
-                border.color: palette.line
-                implicitHeight: settingsColumn.implicitHeight + 24
-
-                ColumnLayout {
-                    id: settingsColumn
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 8
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Text {
-                            text: "Настройки запуска"
-                            color: palette.text
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                        }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            text: "общие для CLI и GUI"
-                            color: palette.muted
-                            font.pixelSize: 10
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Text { text: "Игрок"; color: palette.muted; font.pixelSize: 11 }
-                        TextField {
-                            Layout.preferredWidth: 116
-                            text: api.userName
-                            color: palette.text
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            onEditingFinished: api.setUser(text)
-                            background: Rectangle {
-                                radius: 8
-                                color: palette.surface
-                                border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
-                            }
-                        }
-                        Text { text: "Память, МБ"; color: palette.muted; font.pixelSize: 11 }
-                        TextField {
-                            id: memoryField
-                            Layout.preferredWidth: 82
-                            text: api.memoryMb
-                            color: palette.text
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            validator: IntValidator { bottom: 512; top: 65536 }
-                            onEditingFinished: api.applyMemory(parseInt(text))
-                            background: Rectangle {
-                                radius: 8
-                                color: palette.surface
-                                border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
-                            }
-                        }
-                        Text { text: "Экран"; color: palette.muted; font.pixelSize: 11 }
-                        TextField {
-                            id: widthField
-                            Layout.preferredWidth: 72
-                            text: api.resWidth
-                            color: palette.text
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            validator: IntValidator { bottom: 320; top: 16384 }
-                            onEditingFinished: api.applyResolution(parseInt(text), parseInt(heightField.text))
-                            background: Rectangle {
-                                radius: 8
-                                color: palette.surface
-                                border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
-                            }
-                        }
-                        Text { text: "×"; color: palette.muted; font.pixelSize: 11 }
-                        TextField {
-                            id: heightField
-                            Layout.preferredWidth: 72
-                            text: api.resHeight
-                            color: palette.text
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            validator: IntValidator { bottom: 240; top: 16384 }
-                            onEditingFinished: api.applyResolution(parseInt(widthField.text), parseInt(text))
-                            background: Rectangle {
-                                radius: 8
-                                color: palette.surface
-                                border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Text { text: "Каталог данных"; color: palette.muted; font.pixelSize: 11 }
-                        TextField {
-                            Layout.fillWidth: true
-                            text: api.rootPath
-                            color: palette.text
-                            font.pixelSize: 11
-                            selectByMouse: true
-                            onEditingFinished: api.setRoot(text)
-                            background: Rectangle {
-                                radius: 8
-                                color: palette.surface
-                                border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
-                            }
-                        }
-                        RButton {
-                            text: api.withAssets ? "Ассеты: качать" : "Ассеты: пропустить"
-                            tone: "ghost"
-                            compact: true
-                            onClicked: api.applyAssets(!api.withAssets)
-                        }
-                    }
-                }
-            }
-
-            // Game log
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                radius: palette.radius
-                color: "#0a0e13"
-                border.width: 1
-                border.color: palette.line
 
                 Flickable {
-                    id: logFlick
-                    anchors.fill: parent
-                    anchors.margins: 12
+                    id: logView
+                    anchors.top: parent.top
+                    anchors.topMargin: 44
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 2
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 12
                     clip: true
                     contentWidth: width
-                    contentHeight: logText.implicitHeight
+                    contentHeight: logLine.height + 12
                     boundsBehavior: Flickable.StopAtBounds
 
+                    function scrollToBottom() {
+                        contentY = Math.max(0, contentHeight - height);
+                    }
+
                     Text {
-                        id: logText
-                        width: logFlick.width
-                        text: api.logText === "" ? "Лог игры появится здесь после запуска." : api.logText
-                        color: api.logText === "" ? palette.muted : "#9fb2c4"
+                        id: logLine
+                        width: logView.width
+                        text: api.logText !== "" ? api.logText : qsTr("Log is empty. Launch a build.")
+                        color: api.logText !== "" ? Theme.muted : Theme.dim
                         font.family: "monospace"
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.fontSm
+                        lineHeight: 1.35
                         wrapMode: Text.WrapAnywhere
                     }
                 }
             }
         }
-    }
 
-    FriendsPage {
-        visible: window.currentTab === "friends"
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        api: api
-        colors: palette
-    }
-    }
-
-    // ---- create build dialog -------------------------------------------
-    Dialog {
-        id: createDialog
-        modal: true
-        title: "Новая сборка"
-        width: 460
-        anchors.centerIn: Overlay.overlay
-        closePolicy: Popup.CloseOnEscape
-        standardButtons: Dialog.NoButton
-        background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
-            border.width: 1
-            border.color: palette.line
+        RToast {
+            id: toastItem
+            z: 150
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: logPanel.top
+            anchors.bottomMargin: 20
         }
-        contentItem: ColumnLayout {
-            id: createColumn
-            spacing: 8
 
-            Text {
-                text: "Новая сборка"
-                color: palette.text
-                font.pixelSize: 17
-                font.weight: Font.DemiBold
-            }
+        // ----------------------------------------------------------- dialogs
+        RDialog {
+            id: createDialog
+            icon: "plus"
+            title: qsTr("New build")
+            subtitle: qsTr("A separate folder with mods, worlds and settings")
+            confirmText: qsTr("Create")
+            dialogWidth: 500
 
-            Text { text: "Имя сборки (это же имя папки)"; color: palette.muted; font.pixelSize: 11 }
-            TextField {
-                id: createName
-                Layout.fillWidth: true
-                placeholderText: "Например, Моя сборка"
-                color: palette.text
-                font.pixelSize: 12
-                selectByMouse: true
-                background: Rectangle {
-                    radius: 8
-                    color: palette.surface
-                    border.width: 1
-                    border.color: parent.activeFocus ? "#33544a" : palette.line
+            Column {
+                width: parent.width
+                spacing: 14
+
+                RTextField {
+                    id: buildName
+                    width: parent.width
+                    placeholder: qsTr("Build name")
+                    icon: "box"
+                    onAccepted: createDialog.accepted()
                 }
-            }
 
-            Text { text: "Версия Minecraft"; color: palette.muted; font.pixelSize: 11 }
-            TextField {
-                id: createVersion
-                Layout.fillWidth: true
-                placeholderText: "Например, 1.21.4"
-                color: palette.text
-                font.pixelSize: 12
-                selectByMouse: true
-                background: Rectangle {
-                    radius: 8
-                    color: palette.surface
-                    border.width: 1
-                    border.color: parent.activeFocus ? "#33544a" : palette.line
+                Column {
+                    width: parent.width
+                    spacing: 7
+                    Text {
+                        text: qsTr("Minecraft version")
+                        color: Theme.muted
+                        font.pixelSize: Theme.fontSm
+                        font.weight: Font.Medium
+                    }
+                    RSelect {
+                        id: buildVersion
+                        width: parent.width
+                        icon: "grid"
+                        placeholder: qsTr("Loading version list…")
+                        options: window.versionChoices
+                    }
                 }
-            }
 
-            Rectangle {
-                visible: versionsModel.count > 0
-                Layout.fillWidth: true
-                Layout.preferredHeight: 112
-                radius: 8
-                color: palette.surface
-                border.width: 1
-                border.color: palette.line
-
-                ListView {
-                    id: versionPickList
-                    anchors.fill: parent
-                    anchors.margins: 4
-                    clip: true
-                    model: versionsModel
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                    delegate: Rectangle {
-                        required property string id
-                        required property string kind
-                        width: versionPickList.width
-                        height: 26
-                        radius: 6
-                        color: createVersion.text === id ? "#1b2733"
-                            : (pickHover.hovered ? "#141c25" : "transparent")
+                Column {
+                    width: parent.width
+                    spacing: 7
+                    Text {
+                        text: qsTr("Loader")
+                        color: Theme.muted
+                        font.pixelSize: Theme.fontSm
+                        font.weight: Font.Medium
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 10
+                        RSegmented {
+                            width: parent.width - loaderNote.width - 10
+                            options: ["Vanilla", "NeoForge"]
+                            currentIndex: window.createLoader === "neoforge" ? 1 : 0
+                            onActivated: function (index) {
+                                window.createLoader = index === 1 ? "neoforge" : "vanilla";
+                            }
+                        }
                         Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 8
+                            id: loaderNote
+                            text: window.createLoader === "neoforge"
+                                ? qsTr("mods supported") : qsTr("no mods")
+                            color: Theme.dim
+                            font.pixelSize: Theme.fontXs
                             anchors.verticalCenter: parent.verticalCenter
-                            text: id + (kind === "release" ? "" : "  (" + kind + ")")
-                            color: createVersion.text === id ? palette.accent : palette.text
-                            font.pixelSize: 11
-                        }
-                        HoverHandler { id: pickHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler {
-                            onTapped: createVersion.text = id
                         }
                     }
                 }
+
+                RTextField {
+                    id: loaderVersion
+                    width: parent.width
+                    icon: "chip"
+                    placeholder: qsTr("NeoForge version (empty = latest)")
+                    visible: window.createLoader === "neoforge"
+                }
             }
 
-            Text { text: "Загрузчик"; color: palette.muted; font.pixelSize: 11 }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                RButton {
-                    text: "Без лоадера"
-                    compact: true
-                    Layout.fillWidth: true
-                    tone: window.createLoader === "vanilla" ? "primary" : "secondary"
-                    onClicked: window.createLoader = "vanilla"
-                }
-                RButton {
-                    text: "NeoForge"
-                    compact: true
-                    Layout.fillWidth: true
-                    tone: window.createLoader === "neoforge" ? "primary" : "secondary"
-                    onClicked: window.createLoader = "neoforge"
-                }
-            }
-            TextField {
-                id: createLoaderVersion
-                visible: window.createLoader === "neoforge"
-                Layout.fillWidth: true
-                placeholderText: "Версия NeoForge (пусто = автоматически)"
-                color: palette.text
-                font.pixelSize: 11
-                selectByMouse: true
-                background: Rectangle {
-                    radius: 8
-                    color: palette.surface
-                    border.width: 1
-                    border.color: parent.activeFocus ? "#33544a" : palette.line
-                }
-            }
+            onAccepted: window.createFromDialog()
+        }
+
+        RDialog {
+            id: removeDialog
+            icon: "trash"
+            title: qsTr("Delete build?")
+            subtitle: qsTr("The build folder, worlds and mods will be removed from disk.")
+            confirmText: qsTr("Delete")
+            danger: true
+            dialogWidth: 440
 
             Text {
-                id: createError
-                visible: text !== ""
-                Layout.fillWidth: true
-                color: "#f08a8a"
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 8
-                Item { Layout.fillWidth: true }
-                RButton {
-                    text: "Отмена"
-                    compact: true
-                    tone: "ghost"
-                    onClicked: createDialog.close()
-                }
-                RButton {
-                    text: "Создать"
-                    compact: true
-                    tone: "primary"
-                    onClicked: {
-                        var name = createName.text.trim();
-                        var version = createVersion.text.trim();
-                        if (name === "" || version === "") {
-                            createError.text = "Укажите имя сборки и версию Minecraft";
-                            return;
-                        }
-                        createError.text = "";
-                        api.createInstance(name, version, window.createLoader, createLoaderVersion.text);
-                        if (api.selectedInstance === name) {
-                            createDialog.close();
-                            createName.text = "";
-                            createVersion.text = "";
-                            createLoaderVersion.text = "";
-                            window.createLoader = "vanilla";
-                        } else {
-                            createError.text = api.status;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ---- remove build confirmation -------------------------------------
-    Dialog {
-        id: removeDialog
-        modal: true
-        title: "Удалить сборку"
-        width: 400
-        anchors.centerIn: Overlay.overlay
-        closePolicy: Popup.CloseOnEscape
-        standardButtons: Dialog.NoButton
-        background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
-            border.width: 1
-            border.color: palette.line
-        }
-        contentItem: ColumnLayout {
-            spacing: 10
-            Text {
-                Layout.fillWidth: true
-                text: "Удалить сборку «" + api.selectedInstance + "»?"
-                color: palette.text
-                font.pixelSize: 15
+                width: parent.width
+                text: window.pendingRemove
+                color: Theme.text
+                font.pixelSize: Theme.fontMd
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
             }
-            Text {
-                Layout.fillWidth: true
-                text: "Будут удалены все миры, моды, конфиги и шейдеры в папке этой сборки. Действие необратимо."
-                color: palette.muted
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 8
-                Item { Layout.fillWidth: true }
-                RButton {
-                    text: "Отмена"
-                    compact: true
-                    tone: "ghost"
-                    onClicked: removeDialog.close()
-                }
-                RButton {
-                    text: "Удалить"
-                    compact: true
-                    onClicked: {
-                        var name = api.selectedInstance;
-                        removeDialog.close();
-                        api.removeInstance(name);
-                    }
-                }
+
+            onAccepted: {
+                api.removeInstance(window.pendingRemove);
+                window.pendingRemove = "";
+                close();
             }
         }
+
+    }
     }
 
-    // ---- mods settings dialog (Prism-style) ---------------------------
-    Dialog {
-        id: modsDialog
-        modal: true
-        title: "Моды сборки"
-        width: 820
-        height: api.selectedLoader === "vanilla" ? 190 : 610
-        anchors.centerIn: Overlay.overlay
-        closePolicy: Popup.CloseOnEscape
-        standardButtons: Dialog.NoButton
-        topPadding: 16
-        bottomPadding: 16
-        leftPadding: 16
-        rightPadding: 16
-        onOpened: {
-            modQuery.text = "";
-            api.searchMods("");
-        }
-        background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
-            border.width: 1
-            border.color: palette.line
-        }
-        contentItem: ColumnLayout {
-            spacing: 10
+    // ------------------------------------------------------------- actions
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Text {
-                    text: "Моды сборки «" + api.selectedInstance + "»"
-                    color: palette.text
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                RButton {
-                    text: "Открыть папку модов"
-                    compact: true
-                    onClicked: api.openModsDir()
-                }
-                RButton {
-                    text: "Закрыть"
-                    compact: true
-                    tone: "ghost"
-                    onClicked: modsDialog.close()
-                }
-            }
-
-            Text {
-                visible: api.selectedLoader === "vanilla"
-                Layout.fillWidth: true
-                text: "Ванильная сборка не загружает моды. Выберите сборку с NeoForge или создайте новую — там доступны поиск и установка с Modrinth, а также ручная папка mods/."
-                color: palette.muted
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
-
-            RowLayout {
-                visible: api.selectedLoader !== "vanilla"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 10
-
-                ColumnLayout {
-                    Layout.preferredWidth: 300
-                    Layout.fillHeight: true
-                    spacing: 4
-
-                    Text {
-                        text: "Установленные (mods/) · " + modsModel.count
-                        color: palette.muted
-                        font.pixelSize: 10
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        radius: 8
-                        color: palette.surface
-                        border.width: 1
-                        border.color: palette.line
-
-                        ListView {
-                            id: modsList
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            clip: true
-                            spacing: 2
-                            model: modsModel
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                            delegate: RowLayout {
-                                required property string fileName
-                                width: modsList.width
-                                height: 28
-                                spacing: 4
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: fileName
-                                    color: palette.text
-                                    font.pixelSize: 11
-                                    elide: Text.ElideMiddle
-                                }
-                                RButton {
-                                    text: "✕"
-                                    tone: "ghost"
-                                    compact: true
-                                    implicitWidth: 26
-                                    enabled: !api.busy
-                                    onClicked: api.removeMod(fileName)
-                                }
-                            }
-                        }
-
-                        Text {
-                            visible: modsModel.count === 0
-                            anchors.centerIn: parent
-                            text: "Пока пусто"
-                            color: palette.muted
-                            font.pixelSize: 11
-                        }
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 4
-
-                    Text {
-                        text: "Поиск на Modrinth · пусто = популярные"
-                        color: palette.muted
-                        font.pixelSize: 10
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        TextField {
-                            id: modQuery
-                            Layout.fillWidth: true
-                            placeholderText: "Например, jei или sodium"
-                            color: palette.text
-                            font.pixelSize: 11
-                            selectByMouse: true
-                            enabled: !api.busy
-                            onAccepted: {
-                                if (!api.busy)
-                                    api.searchMods(modQuery.text);
-                            }
-                            background: Rectangle {
-                                radius: 8
-                                color: palette.surface
-                                border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
-                            }
-                        }
-                        RButton {
-                            text: "Найти"
-                            compact: true
-                            enabled: !api.busy
-                            onClicked: api.searchMods(modQuery.text)
-                        }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        radius: 8
-                        color: palette.surface
-                        border.width: 1
-                        border.color: palette.line
-
-                        ListView {
-                            id: resultsList
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            clip: true
-                            spacing: 4
-                            model: modResultsModel
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                            delegate: RowLayout {
-                                required property string slug
-                                required property string title
-                                required property string description
-                                required property real downloads
-
-                                width: resultsList.width
-                                height: 46
-                                spacing: 8
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 1
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: title + "  ·  " + slug
-                                        color: palette.text
-                                        font.pixelSize: 11
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: description
-                                        color: "#b4c3d2"
-                                        font.pixelSize: 10
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                                RButton {
-                                    text: {
-                                        window.pendingVersion;
-                                        return window.pendingContains(slug) ? "В списке" : "Выбрать";
-                                    }
-                                    tone: {
-                                        window.pendingVersion;
-                                        return window.pendingContains(slug) ? "secondary" : "primary";
-                                    }
-                                    compact: true
-                                    enabled: !api.busy
-                                    onClicked: window.togglePending(slug, title)
-                                }
-                            }
-                        }
-
-                        Text {
-                            visible: modResultsModel.count === 0
-                            anchors.centerIn: parent
-                            text: "Введите название или нажмите «Найти» для популярных модов"
-                            color: palette.muted
-                            font.pixelSize: 11
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                visible: api.selectedLoader !== "vanilla" && pendingModel.count > 0
-                Layout.fillWidth: true
-                Layout.preferredHeight: 92
-                radius: 8
-                color: palette.surface
-                border.width: 1
-                border.color: palette.line
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 6
-                    spacing: 2
-
-                    Text {
-                        text: "Выбрано для установки: " + pendingModel.count
-                        color: palette.muted
-                        font.pixelSize: 10
-                    }
-
-                    ListView {
-                        id: pendingList
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        spacing: 2
-                        model: pendingModel
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                        delegate: RowLayout {
-                            required property string slug
-                            required property string title
-                            width: pendingList.width
-                            height: 24
-                            spacing: 6
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: title + " (" + slug + ")"
-                                color: palette.text
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
-                            }
-                            RButton {
-                                text: "✕"
-                                tone: "ghost"
-                                compact: true
-                                implicitWidth: 24
-                                implicitHeight: 22
-                                enabled: !api.busy
-                                onClicked: window.togglePending(slug, title)
-                            }
-                        }
-                    }
-                }
-            }
-
-            RowLayout {
-                visible: api.selectedLoader !== "vanilla"
-                Layout.fillWidth: true
-                spacing: 8
-
-                Text {
-                    Layout.fillWidth: true
-                    text: api.busy
-                        ? api.status + (api.progressLabel !== "" ? " · " + api.progressLabel : "")
-                        : "К установке: " + pendingModel.count
-                    color: api.busy ? palette.accent : palette.muted
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                }
-                RButton {
-                    text: "Очистить"
-                    compact: true
-                    tone: "ghost"
-                    enabled: pendingModel.count > 0 && !api.busy
-                    onClicked: window.clearPending()
-                }
-                RButton {
-                    text: "Проверить и установить"
-                    compact: true
-                    tone: "primary"
-                    enabled: pendingModel.count > 0 && !api.busy
-                    onClicked: confirmInstallDialog.open()
-                }
-            }
-        }
+    function openCreate() {
+        buildName.text = "";
+        loaderVersion.text = "";
+        window.createLoader = "vanilla";
+        if (buildVersion.currentIndex < 0 && versionChoices.length > 0)
+            buildVersion.currentIndex = 0;
+        createDialog.open();
     }
 
-    // ---- confirmation before downloading selected mods ----------------
-    Dialog {
-        id: confirmInstallDialog
-        modal: true
-        title: "Установка модов"
-        width: 520
-        anchors.centerIn: Overlay.overlay
-        closePolicy: Popup.CloseOnEscape
-        standardButtons: Dialog.NoButton
-        topPadding: 16
-        bottomPadding: 16
-        leftPadding: 16
-        rightPadding: 16
-        background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
-            border.width: 1
-            border.color: palette.line
+    function confirmRemove(name) {
+        window.pendingRemove = name;
+        removeDialog.open();
+    }
+
+    function createFromDialog() {
+        var name = buildName.text.trim();
+        if (name === "") {
+            window.toast(qsTr("Enter a build name"), true);
+            return;
         }
-        contentItem: ColumnLayout {
-            spacing: 10
+        if (window.findBuild(name).name !== undefined) {
+            window.toast(qsTr("A build with this name already exists"), true);
+            return;
+        }
+        if (buildVersion.currentIndex < 0
+                || buildVersion.currentIndex >= versionChoices.length) {
+            window.toast(qsTr("Select a Minecraft version"), true);
+            return;
+        }
+        var version = versionChoices[buildVersion.currentIndex];
+        api.createInstance(name, version, window.createLoader,
+                           loaderVersion.text.trim());
+        createDialog.close();
+        window.page = 1;
+    }
 
-            Text {
-                text: "Установить выбранные моды?"
-                color: palette.text
-                font.pixelSize: 16
-                font.weight: Font.DemiBold
-            }
-            Text {
-                Layout.fillWidth: true
-                text: "Будет скачано с Modrinth и установлено в mods/ сборки «"
-                    + api.selectedInstance + "»: " + pendingModel.count + " шт."
-                color: palette.muted
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(240, Math.max(48, pendingModel.count * 28 + 12))
-                radius: 8
-                color: palette.surface
-                border.width: 1
-                border.color: palette.line
+    onVersionChoicesChanged: {
+        if (versionChoices.length > 0 && buildVersion.currentIndex < 0)
+            buildVersion.currentIndex = 0;
+    }
 
-                ListView {
-                    id: confirmList
-                    anchors.fill: parent
-                    anchors.margins: 6
-                    clip: true
-                    spacing: 2
-                    model: pendingModel
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                    delegate: RowLayout {
-                        required property string title
-                        required property string slug
-                        width: confirmList.width
-                        height: 24
-                        spacing: 6
-                        Text {
-                            Layout.fillWidth: true
-                            text: "• " + title
-                            color: palette.text
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            text: "(" + slug + ")"
-                            color: palette.muted
-                            font.pixelSize: 10
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Item { Layout.fillWidth: true }
-                RButton {
-                    text: "Отмена"
-                    compact: true
-                    tone: "ghost"
-                    onClicked: confirmInstallDialog.close()
-                }
-                RButton {
-                    text: "Скачать и установить"
-                    compact: true
-                    tone: "primary"
-                    enabled: pendingModel.count > 0 && !api.busy
-                    onClicked: {
-                        var slugs = [];
-                        for (var i = 0; i < pendingModel.count; ++i)
-                            slugs.push(pendingModel.get(i).slug);
-                        confirmInstallDialog.close();
-                        api.installMods(JSON.stringify(slugs));
-                        window.clearPending();
-                    }
-                }
-            }
+    Shortcut { sequence: "Ctrl+1"; onActivated: window.page = 0 }
+    Shortcut { sequence: "Ctrl+2"; onActivated: window.page = 1 }
+    Shortcut { sequence: "Ctrl+3"; onActivated: window.page = 2 }
+    Shortcut { sequence: "Ctrl+4"; onActivated: window.page = 3 }
+    Shortcut { sequence: "Ctrl+5"; onActivated: window.page = 4 }
+    Shortcut {
+        sequence: "Ctrl+L"
+        onActivated: window.logOpen = window.logOpen === "log" ? "" : "log"
+    }
+    Shortcut {
+        sequence: "Ctrl+N"
+        onActivated: window.openCreate()
+    }
+    Shortcut {
+        sequence: "Escape"
+        onActivated: {
+            if (createDialog.opened)
+                createDialog.close();
+            else if (removeDialog.opened)
+                removeDialog.close();
+            else if (window.logOpen === "log")
+                window.logOpen = "";
         }
     }
 
     Component.onCompleted: {
-        reloadBuilds();
-        reloadVersions();
-        reloadMods();
-        reloadModResults();
-        api.refresh();
+        window.reloadBuilds();
+        window.reloadVersions();
+        window.reloadMods();
+        window.reloadModResults();
+        if (api.accent !== "")
+            Theme.accent = api.accent;
+        var start = window.pageIds.indexOf(api.startPage);
+        if (start >= 0)
+            window.page = start;
+        else if (api.startPage === "mods-installed")
+            window.page = 2;
+        else if (api.startPage === "create")
+            window.openCreate();
+        else if (api.startPage === "log") {
+            window.page = 1;
+            window.logOpen = "log";
+        }
+        else if (api.startPage === "remove")
+            window.confirmRemove(api.selectedInstance);
+        else if (api.startPage === "toast")
+            window.toast(qsTr("Settings saved"));
+        if (window.versionChoices.length === 0)
+            api.refresh();
+    }
+
+    // Dev helper: RUNA_SCREENSHOT=/path.png renders the window, then quits.
+    Timer {
+        interval: 1400
+        running: api.screenshotPath !== ""
+        onTriggered: stage.grabToImage(function (result) {
+            result.saveToFile(api.screenshotPath);
+            Qt.quit();
+        })
     }
 }

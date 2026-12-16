@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
 use runa_core::auth::offline::OfflineAccount;
@@ -11,6 +11,7 @@ use runa_core::command::{LaunchCommand, LaunchOptions};
 use runa_core::config::Config;
 use runa_core::download::DownloadTask;
 use runa_core::http;
+use runa_core::i18n::{self, tf, tr};
 use runa_core::install::InstallPlan;
 use runa_core::instance::{Instance, Loader};
 use runa_core::java::ensure_runtime;
@@ -270,6 +271,8 @@ enum ModsAction {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let startup_config = Config::load();
+    i18n::init(startup_config.language);
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.len() == 1 && matches!(raw_args[0].as_str(), "-h" | "--help") {
         help_cmd(&[])?;
@@ -282,7 +285,8 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let args = expand_short_args(raw_args)?;
-    let cli = Cli::parse_from(std::iter::once("runa".to_string()).chain(args));
+    let matches = localized_cli().get_matches_from(std::iter::once("runa".to_string()).chain(args));
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let Some(command) = cli.command else {
         help_cmd(&[])?;
         return Ok(());
@@ -329,8 +333,213 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn localized_cli() -> clap::Command {
+    let mut cmd = Cli::command();
+    cmd = cmd.about(tr("Runa — offline Minecraft launcher").to_string());
+
+    fn sub<'a>(cmd: &'a mut clap::Command, path: &[&str]) -> &'a mut clap::Command {
+        let mut current = cmd;
+        for name in path {
+            current = current
+                .find_subcommand_mut(name)
+                .unwrap_or_else(|| panic!("missing subcommand {name}"));
+        }
+        current
+    }
+    fn about(cmd: &mut clap::Command, key: &'static str) {
+        *cmd = cmd.clone().about(tr(key).to_string());
+    }
+    fn arg(cmd: &mut clap::Command, id: &str, key: &'static str) {
+        *cmd = cmd.clone().mut_arg(id, |a| a.help(tr(key).to_string()));
+    }
+
+    {
+        let c = sub(&mut cmd, &["versions"]);
+        about(c, "List Minecraft versions from the official manifest");
+        arg(c, "snapshots", "Include snapshots");
+        arg(c, "old", "Include old alpha/beta versions");
+        arg(c, "latest", "Print only the latest release and snapshot");
+        arg(c, "json", "Print JSON");
+    }
+    {
+        let c = sub(&mut cmd, &["inspect"]);
+        about(
+            c,
+            "Inspect a Minecraft version: resolver result for this platform",
+        );
+        arg(c, "version", "Minecraft version id (e.g. 1.21.4)");
+        arg(c, "json", "Print JSON");
+    }
+    {
+        let c = sub(&mut cmd, &["install"]);
+        about(
+            c,
+            "Download a version and its libraries/assets into the data directory",
+        );
+        arg(c, "version", "Minecraft version id (e.g. 1.21.4)");
+        arg(c, "root", "Data directory (default: $XDG_DATA_HOME/runa)");
+        arg(c, "no_assets", "Skip asset downloads");
+        arg(c, "jobs", "Number of parallel downloads");
+        arg(
+            c,
+            "dry_run",
+            "Show the download plan without fetching anything",
+        );
+    }
+    {
+        let c = sub(&mut cmd, &["launch"]);
+        about(c, "Install (if needed) and launch a version offline");
+        arg(c, "version", "Minecraft version id (e.g. 1.21.4)");
+        arg(c, "user", "Offline username (default from config)");
+        arg(c, "root", "Data directory (default: $XDG_DATA_HOME/runa)");
+        arg(c, "jobs", "Number of parallel downloads");
+        arg(
+            c,
+            "no_assets",
+            "Skip asset downloads (metadata/libraries are still installed)",
+        );
+        arg(c, "dry_run", "Print the Java command instead of launching");
+    }
+    {
+        let c = sub(&mut cmd, &["neoforge"]);
+        about(c, "Install and launch NeoForge for a Minecraft version");
+        arg(c, "mc", "Minecraft version id (e.g. 1.21.4)");
+        arg(
+            c,
+            "loader",
+            "NeoForge loader version (auto-detected if omitted)",
+        );
+        arg(c, "user", "Offline username (default from config)");
+        arg(c, "root", "Data directory (default: $XDG_DATA_HOME/runa)");
+        arg(c, "jobs", "Number of parallel downloads");
+        arg(c, "no_assets", "Skip asset downloads");
+        arg(c, "dry_run", "Print the Java command instead of launching");
+    }
+    {
+        let c = sub(&mut cmd, &["config"]);
+        about(
+            c,
+            "Show or change launcher settings (~/.config/runa/config.json)",
+        );
+        arg(c, "json", "Print JSON");
+        about(
+            sub(c, &["set"]),
+            "Set a value, e.g. `runa config set user Steve`",
+        );
+        about(sub(c, &["path"]), "Print the config file path");
+    }
+    {
+        let c = sub(&mut cmd, &["instance"]);
+        about(c, "Manage builds (instances): one game folder per build");
+        {
+            let s = sub(c, &["list"]);
+            about(s, "List builds");
+            arg(s, "json", "Print JSON");
+        }
+        {
+            let s = sub(c, &["new"]);
+            about(s, "Create a build");
+            arg(s, "name", "Build name (folder name)");
+            arg(s, "version", "Minecraft version id (e.g. 1.21.4)");
+            arg(s, "loader", "Loader: vanilla or neoforge");
+            arg(s, "loader_version", "Pin a specific NeoForge version");
+        }
+        {
+            let s = sub(c, &["info"]);
+            about(s, "Show build details");
+            arg(s, "json", "Print JSON");
+        }
+        {
+            let s = sub(c, &["remove"]);
+            about(s, "Delete a build with its worlds, mods and configs");
+            arg(s, "yes", "Do not ask for confirmation");
+        }
+        {
+            let s = sub(c, &["launch"]);
+            about(s, "Install (if needed) and launch a build");
+            arg(s, "user", "Offline username (default from config)");
+            arg(s, "no_assets", "Skip asset downloads");
+            arg(s, "jobs", "Number of parallel downloads");
+            arg(s, "dry_run", "Print the Java command instead of launching");
+        }
+        let m = sub(c, &["mods"]);
+        about(m, "Manage mods of a build (Modrinth)");
+        about(sub(m, &["list"]), "List installed mod jars");
+        {
+            let s = sub(m, &["search"]);
+            about(s, "Search Modrinth for this build's version and loader");
+            arg(s, "limit", "Maximum number of results");
+        }
+        about(
+            sub(m, &["add"]),
+            "Download a mod by project slug (e.g. `jei`) into mods/",
+        );
+        about(
+            sub(m, &["add-file"]),
+            "Copy a locally downloaded .jar into mods/",
+        );
+        about(sub(m, &["remove"]), "Delete a mod jar by file name");
+        about(
+            sub(m, &["dir"]),
+            "Print the build's mods folder (drop manual jars here)",
+        );
+    }
+    {
+        let c = sub(&mut cmd, &["net"]);
+        about(c, "ZeroTier friends network diagnostics and helper actions");
+        {
+            let s = sub(c, &["status"]);
+            about(
+                s,
+                "Show ZeroTier, selected network and Runa firewall status",
+            );
+            arg(s, "json", "Print JSON");
+        }
+        {
+            let s = sub(c, &["join"]);
+            about(s, "Join a ZeroTier network (16 hex chars) via the helper");
+            arg(s, "network", "ZeroTier network ID");
+        }
+        {
+            let s = sub(c, &["prepare"]);
+            about(
+                s,
+                "Prepare a PRIVATE network and Runa's nftables table via the helper",
+            );
+            arg(
+                s,
+                "network",
+                "ZeroTier network ID (default: selected in config)",
+            );
+            arg(
+                s,
+                "port",
+                "Minecraft TCP port (default: config zerotierPort)",
+            );
+        }
+        {
+            let s = sub(c, &["update-port"]);
+            about(s, "Update the open Minecraft port in Runa's firewall table");
+            arg(s, "port", "Minecraft TCP port");
+        }
+        about(
+            sub(c, &["reset"]),
+            "Remove Runa's firewall table and restore ZeroTier flags Runa changed",
+        );
+    }
+    {
+        let c = sub(&mut cmd, &["help"]);
+        about(
+            c,
+            "Show all commands and flags, or help for one command (e.g. `runa help instance mods`)",
+        );
+        arg(c, "command", "Command path, e.g. `instance mods`");
+    }
+    cmd
+}
+
 fn help_cmd(path: &[String]) -> Result<()> {
-    let mut root = Cli::command();
+    let mut root = localized_cli();
     root.build();
     let path: Vec<String> = if path.first().is_some_and(|p| is_short_cluster(p)) {
         expand_short_args(path.to_vec())?
@@ -342,14 +551,18 @@ fn help_cmd(path: &[String]) -> Result<()> {
     };
     if path.is_empty() {
         let mut lines = vec![
-            format!("Runa {} — offline Minecraft launcher", runa_core::VERSION),
-            "Usage: runa <command> [options]   |   runa -<X>[flags] [args]".to_string(),
-            "Details: runa help <command> (e.g. runa help instance mods, runa help -S)".to_string(),
-            "Commands:".to_string(),
+            tf(
+                "Runa {0} — offline Minecraft launcher",
+                &[&runa_core::VERSION],
+            ),
+            tr("Usage: runa <command> [options]   |   runa -<X>[flags] [args]").to_string(),
+            tr("Details: runa help <command> (e.g. runa help instance mods, runa help -S)")
+                .to_string(),
+            tr("Commands:").to_string(),
         ];
         collect_short_help(&mut root, "", &mut lines);
         lines.push(String::new());
-        lines.push("Pacman-style short commands:".to_string());
+        lines.push(tr("Pacman-style short commands:").to_string());
         lines.extend(
             [
                 "  runa -I                          help (alias info)",
@@ -372,13 +585,14 @@ fn help_cmd(path: &[String]) -> Result<()> {
                 "  runa -Zr                         net reset",
             ]
             .into_iter()
+            .map(tr)
             .map(String::from),
         );
-        lines.push("Global flags: -h, --help   --version".to_string());
+        lines.push(tr("Global flags: -h, --help   --version").to_string());
         return Ok(print_lines(lines)?);
     }
     let Some(target) = find_command_mut(&mut root, &path) else {
-        anyhow::bail!("unknown command: {}", path.join(" "));
+        anyhow::bail!("{}", tf("unknown command: {0}", &[&path.join(" ")]));
     };
     let text = target.render_long_help().to_string();
     Ok(print_lines(text.lines())?)
@@ -402,7 +616,10 @@ fn push_mod_flags(
     for ch in mods.chars() {
         match allowed.iter().find(|(c, _)| *c == ch) {
             Some((_, flag)) => out.push((*flag).to_string()),
-            None => anyhow::bail!("unknown short flag '-{ch}' for {context}"),
+            None => anyhow::bail!(
+                "{}",
+                tf("unknown short flag '-{0}' for {1}", &[&ch, &context])
+            ),
         }
     }
     Ok(())
@@ -421,7 +638,10 @@ fn expand_short_args(args: Vec<String>) -> Result<Vec<String>> {
     match primary {
         "I" => {
             if !mods.is_empty() {
-                anyhow::bail!("unknown short flag '-{mods}' for info");
+                anyhow::bail!(
+                    "{}",
+                    tf("unknown short flag '-{0}' for {1}", &[&mods, &"info"])
+                );
             }
             out.push("info".to_string());
         }
@@ -477,13 +697,16 @@ fn expand_short_args(args: Vec<String>) -> Result<Vec<String>> {
                     's' => out.push("set".to_string()),
                     'p' => out.push("path".to_string()),
                     'j' => out.push("--json".to_string()),
-                    _ => anyhow::bail!("unknown short flag '-{ch}' for config"),
+                    _ => anyhow::bail!(
+                        "{}",
+                        tf("unknown short flag '-{0}' for {1}", &[&ch, &"config"])
+                    ),
                 }
             }
         }
         "B" => expand_builds(mods, &mut out)?,
         "Z" => expand_net(mods, &mut out)?,
-        _ => anyhow::bail!("unknown short command '-{primary}'"),
+        _ => anyhow::bail!("{}", tf("unknown short command '-{0}'", &[&primary])),
     }
     out.extend(args.into_iter().skip(1));
     Ok(out)
@@ -502,7 +725,10 @@ fn expand_builds(mods: &str, out: &mut Vec<String>) -> Result<()> {
             out.push("new".to_string());
             let tail: String = chars.collect();
             if !tail.is_empty() {
-                anyhow::bail!("unknown short flag '-{tail}' for builds new");
+                anyhow::bail!(
+                    "{}",
+                    tf("unknown short flag '-{0}' for {1}", &[&tail, &"builds new"])
+                );
             }
         }
         Some('i') => {
@@ -534,14 +760,17 @@ fn expand_builds(mods: &str, out: &mut Vec<String>) -> Result<()> {
                 Some('f') => out.push("add-file".to_string()),
                 Some('r') => out.push("remove".to_string()),
                 Some('d') => out.push("dir".to_string()),
-                Some(ch) => anyhow::bail!("unknown build mods action '-Bm{ch}'"),
+                Some(ch) => anyhow::bail!("{}", tf("unknown build mods action '-Bm{0}'", &[&ch])),
             }
             let tail: String = chars.collect();
             if !tail.is_empty() {
-                anyhow::bail!("unknown short flag '-{tail}' for build mods");
+                anyhow::bail!(
+                    "{}",
+                    tf("unknown short flag '-{0}' for {1}", &[&tail, &"build mods"])
+                );
             }
         }
-        Some(ch) => anyhow::bail!("unknown build action '-B{ch}'"),
+        Some(ch) => anyhow::bail!("{}", tf("unknown build action '-B{0}'", &[&ch])),
     }
     Ok(())
 }
@@ -561,31 +790,49 @@ fn expand_net(mods: &str, out: &mut Vec<String>) -> Result<()> {
             out.push("--network".to_string());
             let tail: String = chars.collect();
             if !tail.is_empty() {
-                anyhow::bail!("unknown short flag '-{tail}' for net join");
+                anyhow::bail!(
+                    "{}",
+                    tf("unknown short flag '-{0}' for {1}", &[&tail, &"net join"])
+                );
             }
         }
         Some('p') => {
             out.push("prepare".to_string());
             let tail: String = chars.collect();
             if !tail.is_empty() {
-                anyhow::bail!("unknown short flag '-{tail}' for net prepare");
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "unknown short flag '-{0}' for {1}",
+                        &[&tail, &"net prepare"]
+                    )
+                );
             }
         }
         Some('u') => {
             out.push("update-port".to_string());
             let tail: String = chars.collect();
             if !tail.is_empty() {
-                anyhow::bail!("unknown short flag '-{tail}' for net update-port");
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "unknown short flag '-{0}' for {1}",
+                        &[&tail, &"net update-port"]
+                    )
+                );
             }
         }
         Some('r') => {
             out.push("reset".to_string());
             let tail: String = chars.collect();
             if !tail.is_empty() {
-                anyhow::bail!("unknown short flag '-{tail}' for net reset");
+                anyhow::bail!(
+                    "{}",
+                    tf("unknown short flag '-{0}' for {1}", &[&tail, &"net reset"])
+                );
             }
         }
-        Some(ch) => anyhow::bail!("unknown net action '-Z{ch}'"),
+        Some(ch) => anyhow::bail!("{}", tf("unknown net action '-Z{0}'", &[&ch])),
     }
     Ok(())
 }
@@ -679,8 +926,8 @@ async fn versions(snapshots: bool, old: bool, latest: bool, json: bool) -> Resul
             }))?;
         } else {
             print_lines([
-                format!("latest release:  {}", manifest.latest.release),
-                format!("latest snapshot: {}", manifest.latest.snapshot),
+                tf("latest release:  {0}", &[&manifest.latest.release]),
+                tf("latest snapshot: {0}", &[&manifest.latest.snapshot]),
             ])?;
         }
         return Ok(());
@@ -721,9 +968,12 @@ async fn versions(snapshots: bool, old: bool, latest: bool, json: bool) -> Resul
 async fn inspect(version_id: &str, json: bool) -> Result<()> {
     let client = http::client()?;
     let manifest = VersionManifest::fetch(&client).await?;
-    let entry = manifest
-        .find(version_id)
-        .ok_or_else(|| anyhow::anyhow!("version '{version_id}' not found in manifest"))?;
+    let entry = manifest.find(version_id).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}",
+            tf("version '{0}' not found in manifest", &[&version_id])
+        )
+    })?;
     let version = VersionJson::fetch(&client, &entry.url).await?;
 
     let env = Env::current();
@@ -743,13 +993,15 @@ async fn inspect(version_id: &str, json: bool) -> Result<()> {
         .java_version
         .as_ref()
         .map(|java| {
-            format!(
-                "{} (major {})",
-                java.component.as_deref().unwrap_or("?"),
-                java.major_version
+            tf(
+                "{0} (major {1})",
+                &[
+                    &java.component.as_deref().unwrap_or("?"),
+                    &java.major_version,
+                ],
             )
         })
-        .unwrap_or_else(|| "unspecified".to_string());
+        .unwrap_or_else(|| tr("unspecified").to_string());
 
     let assets = version
         .asset_index
@@ -761,7 +1013,7 @@ async fn inspect(version_id: &str, json: bool) -> Result<()> {
         .downloads
         .as_ref()
         .and_then(|downloads| downloads.client.as_ref())
-        .map(|client| format!("{} ({} bytes)", short_sha(&client.sha1), client.size))
+        .map(|client| tf("{0} ({1} bytes)", &[&short_sha(&client.sha1), &client.size]))
         .unwrap_or_else(|| "-".to_string());
 
     if json {
@@ -783,23 +1035,21 @@ async fn inspect(version_id: &str, json: bool) -> Result<()> {
     }
 
     let mut lines = vec![
-        format!("version:     {}", version.id),
-        format!("type:        {}", version.kind),
-        format!("main class:  {}", version.main_class),
-        format!("java:        {java}"),
-        format!("assets:      {assets}"),
-        format!("client jar:  {client_jar}"),
-        format!("platform:    {} / {}", env.os_name, env.os_arch),
-        format!(
-            "libraries:   {} total, {} for platform, {} natives",
-            version.libraries.len(),
-            allowed.len(),
-            natives
+        tf("version:     {0}", &[&version.id]),
+        tf("type:        {0}", &[&version.kind]),
+        tf("main class:  {0}", &[&version.main_class]),
+        tf("java:        {0}", &[&java]),
+        tf("assets:      {0}", &[&assets]),
+        tf("client jar:  {0}", &[&client_jar]),
+        tf("platform:    {0} / {1}", &[&env.os_name, &env.os_arch]),
+        tf(
+            "libraries:   {0} total, {1} for platform, {2} natives",
+            &[&version.libraries.len(), &allowed.len(), &natives],
         ),
     ];
 
     if let Some(parent) = &version.inherits_from {
-        lines.push(format!("inherits:    {parent}"));
+        lines.push(tf("inherits:    {0}", &[parent]));
     }
 
     print_lines(lines)?;
@@ -819,11 +1069,10 @@ async fn run_install(
 
     let total: u64 = plan.tasks.iter().filter_map(|task| task.size).sum();
     print_lines([
-        format!("version:   {}", plan.version.id),
-        format!(
-            "downloads: {} files, ~{} MiB",
-            plan.tasks.len(),
-            total / 1024 / 1024
+        tf("version:   {0}", &[&plan.version.id]),
+        tf(
+            "downloads: {0} files, ~{1} MiB",
+            &[&plan.tasks.len(), &(total / 1024 / 1024)],
         ),
     ])?;
 
@@ -838,9 +1087,11 @@ async fn run_install(
 
     install_with_progress(&client, &plan, jobs).await?;
     println!(
-        "installed {} into {}",
-        plan.version.id,
-        paths.root().display()
+        "{}",
+        tf(
+            "installed {0} into {1}",
+            &[&plan.version.id, &paths.root().display()]
+        )
     );
     Ok(())
 }
@@ -903,14 +1154,19 @@ async fn launch_build(
     let command = prepare_command_with(&plan, paths, java, user, instance_dir.clone(), &settings)?;
 
     println!(
-        "launching build {} ({}) into {}",
-        build.name,
-        build.resolved_version(),
-        instance_dir.display()
+        "{}",
+        tf(
+            "launching build {0} ({1}) into {2}",
+            &[
+                &build.name,
+                &build.resolved_version(),
+                &instance_dir.display()
+            ]
+        )
     );
     let log = paths.logs_dir().join(format!("{}.log", build.name));
     let code = launch(&command, &log).await?;
-    println!("Minecraft exited with code {code}");
+    println!("{}", tf("Minecraft exited with code {0}", &[&code]));
 
     Ok(())
 }
@@ -1005,7 +1261,7 @@ async fn run_neoforge(
 async fn install_with_progress(client: &Client, plan: &InstallPlan, jobs: usize) -> Result<()> {
     let bar = ProgressBar::new(plan.tasks.len() as u64);
     bar.set_style(ProgressStyle::with_template("{bar:40} {pos}/{len} {msg}")?);
-    bar.set_message("downloading");
+    bar.set_message(tr("downloading"));
 
     let bar = Arc::new(bar);
     let progress = {
@@ -1071,7 +1327,10 @@ fn config_cmd(action: Option<ConfigAction>, json: bool) -> Result<()> {
                 let map: std::collections::BTreeMap<_, _> = config.rows().into_iter().collect();
                 print_json(&serde_json::json!(map))?;
             } else {
-                println!("config: {}", runa_core::paths::config_file().display());
+                println!(
+                    "{}",
+                    tf("config: {0}", &[&runa_core::paths::config_file().display()])
+                );
                 for (key, value) in config.rows() {
                     println!("  {key:<12} {value}");
                 }
@@ -1099,7 +1358,8 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
                 print_json(&serde_json::json!(builds))?;
             } else if builds.is_empty() {
                 println!(
-                    "no builds yet — create one with: runa instance new <name> --version <mc>"
+                    "{}",
+                    tr("no builds yet — create one with: runa instance new <name> --version <mc>")
                 );
             } else {
                 for build in builds {
@@ -1122,7 +1382,7 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
         } => {
             let loader = Loader::parse(&loader)?;
             if loader_version.is_some() && loader != Loader::NeoForge {
-                anyhow::bail!("--loader-version only applies to neoforge builds");
+                anyhow::bail!("{}", tr("--loader-version only applies to neoforge builds"));
             }
             let mut build = Instance::create(&paths, &name, &version, loader)?;
             if let Some(loader_version) = loader_version {
@@ -1130,11 +1390,16 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
                 build.save(&paths)?;
             }
             println!(
-                "created build {} ({}, {}) at {}",
-                build.name,
-                build.version,
-                build.loader.as_str(),
-                build.dir(&paths).display()
+                "{}",
+                tf(
+                    "created build {0} ({1}, {2}) at {3}",
+                    &[
+                        &build.name,
+                        &build.version,
+                        &build.loader.as_str(),
+                        &build.dir(&paths).display()
+                    ]
+                )
             );
         }
         InstanceAction::Info { name, json } => {
@@ -1142,22 +1407,31 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
             if json {
                 print_json(&serde_json::json!(build))?;
             } else {
-                println!("build:    {}", build.name);
-                println!("version:  {}", build.version);
-                println!("loader:   {}", build.loader.as_str());
+                println!("{}", tf("build:    {0}", &[&build.name]));
+                println!("{}", tf("version:  {0}", &[&build.version]));
+                println!("{}", tf("loader:   {0}", &[&build.loader.as_str()]));
                 if let Some(loader) = &build.loader_version {
-                    println!("loader v: {loader}");
+                    println!("{}", tf("loader v: {0}", &[loader]));
                 }
-                println!("folder:   {}", build.dir(&paths).display());
-                println!("mods:     {}", build.mods_dir(&paths).display());
+                println!("{}", tf("folder:   {0}", &[&build.dir(&paths).display()]));
+                println!(
+                    "{}",
+                    tf("mods:     {0}", &[&build.mods_dir(&paths).display()])
+                );
             }
         }
         InstanceAction::Remove { name, yes } => {
             if !yes {
-                anyhow::bail!("refusing to delete {name} without --yes (worlds and mods are lost)");
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "refusing to delete {0} without --yes (worlds and mods are lost)",
+                        &[&name]
+                    )
+                );
             }
             Instance::remove(&paths, &name)?;
-            println!("removed build {name}");
+            println!("{}", tf("removed build {0}", &[&name]));
         }
         InstanceAction::Mods { name, action } => {
             let build = Instance::load(&paths, &name)?;
@@ -1166,7 +1440,7 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
                 ModsAction::List => {
                     let mods = runa_core::mods::list(&paths, &build)?;
                     if mods.is_empty() {
-                        println!("no mods in {name}");
+                        println!("{}", tf("no mods in {0}", &[&name]));
                     } else {
                         for file in mods {
                             println!("{file}");
@@ -1183,7 +1457,7 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
                     )
                     .await?;
                     if hits.is_empty() {
-                        println!("nothing found for \"{query}\"");
+                        println!("{}", tf("nothing found for \"{0}\"", &[&query]));
                     }
                     for hit in hits {
                         println!(
@@ -1198,23 +1472,33 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
                     let installed =
                         runa_core::mods::install(&client, &paths, &build, &project).await?;
                     println!(
-                        "added {} {} -> {}",
-                        installed.name,
-                        installed.version,
-                        installed.path.display()
+                        "{}",
+                        tf(
+                            "added {0} {1} -> {2}",
+                            &[
+                                &installed.name,
+                                &installed.version,
+                                &installed.path.display()
+                            ]
+                        )
                     );
                 }
                 ModsAction::AddFile { path } => {
                     let file = runa_core::mods::install_file(&paths, &build, &path)?;
                     println!(
-                        "added {} -> {}",
-                        path.display(),
-                        build.mods_dir(&paths).join(&file).display()
+                        "{}",
+                        tf(
+                            "added {0} -> {1}",
+                            &[
+                                &path.display(),
+                                &build.mods_dir(&paths).join(&file).display()
+                            ]
+                        )
                     );
                 }
                 ModsAction::Remove { file } => {
                     runa_core::mods::remove(&paths, &build, &file)?;
-                    println!("removed {file}");
+                    println!("{}", tf("removed {0}", &[&file]));
                 }
                 ModsAction::Dir => {
                     println!("{}", build.mods_dir(&paths).display());
@@ -1248,7 +1532,7 @@ fn net_cmd(action: NetAction) -> Result<()> {
             let mut config = Config::load();
             config.zerotier_network = Some(network.clone());
             config.save()?;
-            print_helper_message(&response, &format!("Подключение к сети {network}"));
+            print_helper_message(&response, &tf("Connecting to network {0}", &[&network]));
             Ok(())
         }
         NetAction::Prepare { network, port } => {
@@ -1257,7 +1541,8 @@ fn net_cmd(action: NetAction) -> Result<()> {
                 Some(value) => net::normalize_network_id(&value)?,
                 None => config.zerotier_network.ok_or_else(|| {
                     anyhow::anyhow!(
-                        "сеть не выбрана: укажите --network или `runa config set zerotierNetwork <id>`"
+                        "{}",
+                        tr("network not selected: pass --network or `runa config set zerotierNetwork <id>`")
                     )
                 })?,
             };
@@ -1269,18 +1554,18 @@ fn net_cmd(action: NetAction) -> Result<()> {
             let mut config = Config::load();
             config.zerotier_network = Some(network);
             config.save()?;
-            print_helper_message(&response, "Подготовка сети");
+            print_helper_message(&response, tr("Preparing network"));
             Ok(())
         }
         NetAction::UpdatePort { port } => {
             let port = net::parse_port(&port)?.to_string();
             let response = invoke_net_helper(&["update-port", "--port", &port])?;
-            print_helper_message(&response, "Обновление порта");
+            print_helper_message(&response, tr("Updating port"));
             Ok(())
         }
         NetAction::Reset => {
             let response = invoke_net_helper(&["reset"])?;
-            print_helper_message(&response, "Сброс настроек Runa");
+            print_helper_message(&response, tr("Resetting Runa settings"));
             Ok(())
         }
     }
@@ -1340,12 +1625,12 @@ fn net_status_cmd(json: bool) -> Result<()> {
         lines.push(format!("ZeroTier: {error}"));
     }
     if let Some(warning) = &zt.warning {
-        lines.push(format!("warning: {warning}"));
+        lines.push(tf("warning: {0}", &[warning]));
     }
     if zt.networks.is_empty() {
-        lines.push("Сети: нет данных".to_string());
+        lines.push(tr("Networks: no data").to_string());
     } else {
-        lines.push("Сети:".to_string());
+        lines.push(tr("Networks:").to_string());
         for network in &zt.networks {
             let selected_mark = config
                 .zerotier_network
@@ -1366,71 +1651,81 @@ fn net_status_cmd(json: bool) -> Result<()> {
                 address,
                 network.interface.as_deref().unwrap_or("-")
             ));
-            lines.push(format!(
-                "      flags: allowDefault={} allowGlobal={} allowManaged={}",
-                network.allow_default, network.allow_global, network.allow_managed
+            lines.push(tf(
+                "      flags: allowDefault={0} allowGlobal={1} allowManaged={2}",
+                &[
+                    &network.allow_default,
+                    &network.allow_global,
+                    &network.allow_managed,
+                ],
             ));
             if network.is_public() {
-                lines.push(format!(
-                    "      warning: PUBLIC-сеть — настройка запрещена; Central: {}",
-                    net::CENTRAL_URL
+                lines.push(tf(
+                    "      warning: PUBLIC network — setup is forbidden; Central: {0}",
+                    &[&net::CENTRAL_URL],
                 ));
             }
             if network.is_access_denied() {
                 lines.push(
-                    "      warning: ACCESS_DENIED — владелец сети должен авторизовать node ID в Central"
+                    tr("      warning: ACCESS_DENIED — the network owner must authorise the node ID in Central")
                         .to_string(),
                 );
             }
             if !network.home_lan_routes.is_empty() {
-                lines.push(format!(
-                    "      warning: managed routes в LAN: {}",
-                    network.home_lan_routes.join(", ")
+                lines.push(tf(
+                    "      warning: managed routes into LAN: {0}",
+                    &[&network.home_lan_routes.join(", ")],
                 ));
             }
         }
     }
-    lines.push(format!(
-        "Выбрана: {}",
-        config.zerotier_network.as_deref().unwrap_or("-")
+    lines.push(tf(
+        "Selected: {0}",
+        &[&config.zerotier_network.as_deref().unwrap_or("-")],
     ));
-    lines.push(format!(
-        "Порт Minecraft: {} (autoPrepare={})",
-        config.zerotier_port, config.zerotier_auto_prepare
+    lines.push(tf(
+        "Minecraft port: {0} (autoPrepare={1})",
+        &[&config.zerotier_port, &config.zerotier_auto_prepare],
     ));
     if let Some(address) = connection {
-        lines.push(format!("Адрес для подключения: {address}"));
+        lines.push(tf("Connection address: {0}", &[&address]));
     }
     if helper.installed {
         if let Some(response) = &helper.response {
             if let Some(state) = &response.state {
-                lines.push(format!(
-                    "Runa helper: сеть {}, {} TCP {}, applied={}",
-                    state.network, state.interface, state.port, state.applied
+                lines.push(tf(
+                    "Runa helper: network {0}, {1} TCP {2}, applied={3}",
+                    &[
+                        &state.network,
+                        &state.interface,
+                        &state.port,
+                        &state.applied,
+                    ],
                 ));
             } else {
-                lines.push("Runa helper: правил нет".to_string());
+                lines.push(tr("Runa helper: no rules").to_string());
             }
             if let Some(nft) = &response.nft {
                 if nft.available && nft.accessible {
                     lines.push(match nft.table_present {
-                        Some(true) => format!(
-                            "nft: таблица inet runa_net есть, порт {}",
-                            nft.port
+                        Some(true) => tf(
+                            "nft: table inet runa_net present, port {0}",
+                            &[&nft
+                                .port
                                 .map(|port| port.to_string())
-                                .unwrap_or_else(|| "не определен".to_string())
+                                .unwrap_or_else(|| tr("unknown").to_string())],
                         ),
-                        Some(false) => "nft: таблицы inet runa_net нет".to_string(),
-                        None => "nft: состояние таблицы неизвестно".to_string(),
+                        Some(false) => tr("nft: table inet runa_net absent").to_string(),
+                        None => tr("nft: table state unknown").to_string(),
                     });
                 } else if nft.available {
                     let reason = elevation_error
                         .as_deref()
                         .and_then(|error| error.lines().next())
-                        .unwrap_or("нужен root для чтения nftables");
-                    lines.push(format!("nft: состояние таблицы недоступно ({reason})"));
+                        .unwrap_or(tr("root is required to read nftables"));
+                    lines.push(tf("nft: table state unavailable ({0})", &[&reason]));
                 } else {
-                    lines.push("nft: nft не найден".to_string());
+                    lines.push(tr("nft: nft not found").to_string());
                 }
             }
             if let Some(message) = &response.message {
@@ -1442,7 +1737,10 @@ fn net_status_cmd(json: bool) -> Result<()> {
     } else {
         lines.push(format!(
             "Runa helper: {}",
-            helper.error.as_deref().unwrap_or("не установлен")
+            helper
+                .error
+                .as_deref()
+                .unwrap_or_else(|| tr("not installed"))
         ));
     }
     Ok(print_lines(lines)?)
@@ -1450,30 +1748,34 @@ fn net_status_cmd(json: bool) -> Result<()> {
 
 fn invoke_net_helper(args: &[&str]) -> Result<net::HelperResponse> {
     let helper = net::find_net_helper().ok_or_else(|| {
-        anyhow::anyhow!("runa-net-helper не установлен — переустановите Runa (./install.sh или скрипт установки)")
+        anyhow::anyhow!(
+            "{}",
+            tr("runa-net-helper is not installed — reinstall Runa (./install.sh or the install script)")
+        )
     })?;
     let pkexec = net::find_executable("pkexec")
-        .ok_or_else(|| anyhow::anyhow!("pkexec не найден (нужен polkit)"))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", tr("pkexec not found (polkit required)")))?;
     let output = std::process::Command::new(pkexec)
         .arg(&helper)
         .args(args)
         .output()
-        .map_err(|error| anyhow::anyhow!("не удалось запустить pkexec: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("{}", tf("failed to run pkexec: {0}", &[&error])))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let response: net::HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
         anyhow::anyhow!(
-            "helper не вернул JSON (код {}): {error}; stdout: {}; stderr: {}",
-            output.status,
-            stdout.trim(),
-            stderr.trim()
+            "{}",
+            tf(
+                "helper returned no JSON (code {0}): {1}; stdout: {2}; stderr: {3}",
+                &[&output.status, &error, &stdout.trim(), &stderr.trim()]
+            )
         )
     })?;
     if !response.ok {
         let mut message = response
             .error
             .clone()
-            .unwrap_or_else(|| "helper завершился с ошибкой".to_string());
+            .unwrap_or_else(|| tr("helper failed").to_string());
         if let Some(manual) = &response.manual {
             message.push_str("\n\n");
             message.push_str(manual);

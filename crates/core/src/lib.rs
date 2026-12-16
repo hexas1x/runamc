@@ -9,6 +9,7 @@ pub mod command;
 pub mod config;
 pub mod download;
 pub mod http;
+pub mod i18n;
 pub mod install;
 pub mod instance;
 pub mod java;

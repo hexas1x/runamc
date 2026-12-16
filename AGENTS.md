@@ -69,12 +69,25 @@ runa/
 │       └── src/main.rs     # status/join/prepare/update-port/reset + nftables/откат
 ├── gui/                    # опциональный GUI (не член workspace, свой Cargo.lock)
 │   ├── Cargo.toml          # cxx-qt 0.10 + Qt 6, path-dep на runa-core
-│   ├── build.rs            # QmlModule "Runa" (qml + backend.rs)
-│   ├── qml/                # Main.qml (сборки/моды/настройки/лог), RButton.qml,
-│   │                       # RVersionRow.qml, FriendsPage.qml [x]
-│   └── src/                # main.rs, backend.rs (QObject: сборки, Config,
-│                           # моды, ZeroTier/«Друзья»), worker.rs (tokio:
-│                           # установка/запуск/Modrinth/net-helper)
+│   ├── build.rs            # QmlModule "Runa": список всех qml-файлов + backend.rs,
+│   │                       # theme.rs, boot.rs, runa_boot.cpp, fonts.qrc
+│   ├── fonts.qrc           # встроенный Manrope (qml/fonts/Manrope.ttf)
+│   ├── qml/                # ПЛОСКО (без подпапок, кроме fonts/)
+│   │   ├── Main.qml        # безрамочное окно, титлбар, сайдбар, страницы,
+│   │   │                   # диалоги создания/удаления, журнал, toast
+│   │   ├── HomePage.qml    # лобби: герой-карточка сборки, статистика, недавние
+│   │   ├── LibraryPage.qml # сетка сборок, поиск, тулбар выбранной сборки
+│   │   ├── ModsPage.qml    # Modrinth: поиск/установка/удаление (см. §15)
+│   │   ├── FriendsPage.qml # ZeroTier-вкладка (2048 строк логики + новый UI)
+│   │   ├── SettingsPage.qml# профиль, память, потоки, окно, загрузки, акцент
+│   │   ├── RButton/RIconButton/RTextField/RSwitch/RSlider/RCard/RBadge,
+│   │   ├── RProgressBar/RSpinner/RSelect/RSegmented/RDialog/RToast,
+│   │   ├── RIcon.qml       # векторные иконки (Shape + PathSvg, 24×24)
+│   │   ├── RNavItem.qml, RBuildCard.qml, RAmbient.qml
+│   │   └── fonts/Manrope.ttf + OFL.txt
+│   └── src/                # main.rs, backend.rs (QObject-фасад), theme.rs
+│                           # (QML-singleton Theme), boot.rs/runa_boot.* (шрифт),
+│                           # worker.rs (tokio: установка/запуск/Modrinth/helper)
 └── (GUI ставится отдельно: ./build.sh --gui → dist/runa-gui)
 ```
 
@@ -126,7 +139,7 @@ pacman-style синтаксис: `-I` help (алиас `info`), `-V[solj]` versi
 
 **Конфиг (общий для CLI и GUI):** `$XDG_CONFIG_HOME/runa/config.json`
 (`~/.config/runa/config.json`), ключи `root, user, memoryMb, width, height,
-jobs, withAssets, snapshots, zerotierNetwork, zerotierPort,
+jobs, withAssets, snapshots, accent, language (auto|en|ru), zerotierNetwork, zerotierPort,
 zerotierAutoPrepare`. CLI: `runa config [--json]`,
 `runa config set <key> <value>`, `runa config path`. `--root`/`--user` у
 команд — разовые переопределения конфига.
@@ -267,7 +280,16 @@ cargo run -p runa-cli -- info # запуск из исходников
 (cd gui && cargo build --release)  # только GUI
 ./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных
 ./dist/runa-gui 1.21.4 --user Steve --no-assets  # авто-старт версии (отладка)
+# отладочный скриншот страницы (offscreen, сам сохраняет PNG и выходит):
+QT_QPA_PLATFORM=offscreen RUNA_PAGE=settings RUNA_SCROLL=560 \
+  RUNA_SCREENSHOT=/tmp/runa-settings.png ./dist/runa-gui
 ```
+
+`RUNA_PAGE`: `home|library|mods|mods-installed|friends|settings|create|log|remove|toast`; `RUNA_SCROLL` —
+стартовый `contentY` (страницы на Flickable), `RUNA_SCREENSHOT` — путь PNG.
+`RUNA_PAGE=create` открывает диалог создания сборки. При ошибках QML запускать с
+`QT_FORCE_STDERR_LOGGING=1` (без него предупреждения движка могут не попасть в
+stderr).
 
 ## 10. Roadmap
 
@@ -300,7 +322,7 @@ cargo run -p runa-cli -- info # запуск из исходников
       Проверено: NeoForge 21.4.161 из GUI с `-Xmx8192M` дошёл до
       `Setting user`, LWJGL 3.3.3.
       **Текущий GUI — прототип**, не финал: иконки и i18n отложены до
-      ремейка (M5).
+      финального ремейка (M7).
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
   - [x] XDG-пути + общий конфиг CLI/GUI (`~/.config/runa/config.json`)
   - [x] сборки (`instance.rs`): папка на сборку, лоадер, запуск
@@ -310,7 +332,7 @@ cargo run -p runa-cli -- info # запуск из исходников
         (поиск, список выбранных, подтверждение, пакетная установка,
         удаление, открыть папку `mods/`), общие настройки, живой лог
   - [ ] Fabric/Forge, импорт `.minecraft`, portable-режим
-- [x] **M6 — «Друзья» / ZeroTier (MVP Linux)**:
+- [x] **M5 / M6 — «Друзья» / ZeroTier (MVP Linux)**:
   - [x] `runa-core::net`: проверка ZeroTier, сетей, PRIVATE/PUBLIC, IP, маршрутов
   - [x] `crates/net-helper`: привилегированный helper + `pkexec`/polkit
   - [x] Linux/nftables: правила только для Minecraft на `zt*`-интерфейсе
@@ -318,10 +340,11 @@ cargo run -p runa-cli -- info # запуск из исходников
   - [x] автоподхват порта Open to LAN и обновление правила
   - [x] CLI `runa net status|join|prepare|update-port|reset`
   - [ ] позже: Central API, Windows/macOS, D-Bus polkit-action
-- [ ] **M5 — крупный ремейк GUI**: новая архитектура интерфейса поверх
-      `runa-core` (инстансы, профили, моды, i18n, иконки, тема, анимации).
-      Текущий `gui/` считается черновиком: его QML и часть backend-слоя
-      будут переписаны, API ядра (`Launcher`, `LaunchSettings`) сохраняется.
+- [ ] **M7 — финальный ремейк GUI**: новая архитектура интерфейса поверх
+      `runa-core` по стандартам из **раздела 15** (инстансы, профили, моды,
+      «Друзья», i18n, иконки, `Theme.qml`, GPU-анимации). Текущий `gui/`
+      считается черновиком: его QML и часть backend-слоя будут переписаны,
+      API ядра (`Launcher`, `LaunchSettings`, `net`) сохраняется.
 
 ## 11. Ловушки (чеклист)
 
@@ -339,10 +362,11 @@ cargo run -p runa-cli -- info # запуск из исходников
   печатает предупреждение (`launch::warn_if_narrator_unavailable`).
   **Отложено:** вендорить 4 `.so` (~4.9 МБ) в `assets/flite/linux-x86_64/` +
   `LICENSE` и добавлять путь в `LD_LIBRARY_PATH`/`jna.library.path`.
-- GUI: `LaunchSettings` (память/разрешение) передаётся в
+- GUI: `LaunchSettings` (память) передаётся в
   `Launcher::command_with`/`launch_with`; `-Xmx` добавляется после аргументов
-  версии, чтобы перебивать их. Разрешение включает фичу
-  `has_custom_resolution`, иначе `--width/--height` отфильтруются `rules`.
+  версии, чтобы перебивать их. Разрешение окна GUI не задаёт
+  (`resolution: None`) — его настраивает сам Minecraft; `has_custom_resolution`
+  в ядре остаётся для CLI/API.
 - GUI: конфиг берётся только из `runa_core::config::Config`
   (`~/.config/runa/config.json`); отдельного `gui.json` больше нет.
   Лог сборки — `<root>/logs/<имя сборки>.log` (`Launcher::log_path`),
@@ -359,6 +383,19 @@ cargo run -p runa-cli -- info # запуск из исходников
   самопривязка, переименовывать (`isInstalled: installed`).
 - GUI: `cxx-qt-build` добавляет `-fuse-ld=gold` (из Qt) → предупреждение
   компоновщика при сборке GUI. Не ошибка, игнорировать.
+- QML-модуль `Runa`: каждый новый `.qml` обязан быть перечислен в `gui/build.rs`
+  (`QmlModule::qml_file`), иначе в рантайме `Type X unavailable`. После
+  добавления файла — пересборка.
+- Каждый QML-файл (кроме Main.qml, где импорт уже есть) должен содержать
+  `import Runa 1.0`, иначе QML-singleton `Theme` не виден (`Theme is not defined`).
+- `ShapePath` в Qt 6.12: свойства `capStyle`/`joinStyle` (НЕ
+  `strokeCapStyle`/`strokeJoinStyle` — таких свойств нет).
+- `grabToImage` у `ApplicationWindow.contentItem` падает с «item has no QML
+  engine»; для скриншотов снимать `stage` (Item с фоном+shell), что и делает
+  `RUNA_SCREENSHOT`.
+- Шрифт Manrope регистрируется в C++ (`QFontDatabase`, `runa_boot.cpp`) и
+  ставится дефолтным через `QGuiApplication::setFont`; в QML `font.family` не
+  задавать.
 - Tauri не используем: на Linux тянет webkit2gtk (сотни МБ). cxx-qt/QML
   линкует Qt6, который уже есть, и рендерит нативно.
 - M6 helper: без `zerotier-cli`/`nft`/установленного helper статус должен
@@ -562,3 +599,93 @@ cargo run -p runa-cli -- info # запуск из исходников
 - Не менять публичную сеть/flow rules без явного Central API-решения.
 - Не хранить API-токены в открытом конфиге.
 - Не трогать чужие nftables-таблицы и глобальную policy.
+
+## 15. M7 — Дизайн-система и стандарты финального GUI (Qt 6.12 + cxx-qt)
+
+Цель ремейка M7: превратить текущий прототип `gui/` (включая сборки, моды и вкладку «Друзья») в **нативный, быстрый и визуально премиальный интерфейс** в духе современных лаунчеров (чистое игровое лобби, размытие, плавные анимации на GPU) при сохранении лёгкости (< 60 МБ ОЗУ в простое, стабильные 60/120+ FPS на Wayland/NVIDIA) и строгой привязки к `runa-core`.
+
+### Визуальный ориентир и UX
+
+- **Композиция лобби (в духе Millida):** безрамочное окно с кастомным заголовком, компактный левый сайдбар («Сборки», «Моды», «Друзья», «Настройки»), главный экран с акцентом на выбранную сборку, фон с мягким блюром и крупную кнопку запуска.
+- **Функциональная чистота (в духе XMCL, без перегруза):** удобный поиск и управление модами (Modrinth), быстрый доступ к папке сборки и читаемый живой лог. Никаких донатных вкладок, валют, лутбоксов, рекламы и телеметрии.
+- **Палитра и поверхности:** тёмная тема (deep charcoal `#121316` / `#1A1C22`), полупрозрачные карточки со скруглением (`radius: 10–16`), тонкие границы (`1px` полупрозрачный контур) и единый акцентный цвет. Все цвета, отступы и тайминги выносить в общий синглтон `Theme.qml`.
+
+### Делать (стандарты Qt 6.12 и cxx-qt)
+
+1. **Строгий синтаксис Qt 6.12 LTS:**
+   - Использовать импорты без версий: `import QtQuick`, `import QtQuick.Controls`, `import QtQuick.Layouts`, `import QtQuick.Effects`.
+   - Для размытия фона (glassmorphism), теней и свечения использовать `MultiEffect` из `QtQuick.Effects`.
+   - Для адаптивной вёрстки использовать `FlexboxLayout`, `RowLayout` и `ColumnLayout` с `Layout.fillWidth` / `Layout.fillHeight`.
+   - Все новые QML-файлы и ассеты обязательно регистрировать в `gui/build.rs` внутри `QmlModule`.
+
+2. **Анимации и кастомные контролы:**
+   - Не оставлять стандартные системные виджеты Qt без стилизации. Собирать кастомные кнопки, поля и карточки на базе `Rectangle` + `HoverHandler` + `TapHandler` + `Text`.
+   - Любое взаимодействие (наведение, нажатие, переключение вкладок, появление модалок) сопровождать плавными GPU-анимациями: `Behavior on`, `NumberAnimation` (`150–250 мс`, `Easing.OutCubic`) или `SpringAnimation` для индикатора активной вкладки.
+   - Для второстепенных тяжелых экранов использовать `Loader` с `asynchronous: true`, чтобы окно лаунчера открывалось мгновенно.
+
+3. **Производительность и граница Rust ↔ QML:**
+   - QML — исключительно декларативный слой отображения. Вся работа с сетью, файлами, Modrinth API, ZeroTier (`net-helper`) и запуском JVM остаётся в `runa-core` и `gui/src/worker.rs` (`tokio`).
+   - Большие динамические списки (каталог модов, список версий, поток строк лога игры) передавать через нативные модели (`QAbstractListModel` в `cxx-qt`) вместо гигантских JSON-строк и пересоздания массивов в JS, чтобы `ListView`/`GridView` рендерили только видимые элементы.
+
+### Не делать в GUI
+
+- **Не использовать наследие Qt5:** запрещены `QtGraphicalEffects`, `GaussianBlur`, `DropShadow` и импорты с номерами версий (`import QtQuick 2.15`).
+- **Не вешать `MultiEffect` (блюр) внутрь делегатов `ListView`/`GridView`:** размытие внутри скроллящихся списков убивает производительность GPU. Блюр применять только к статичному фону окна или подложке модальных окон.
+- **Не писать бизнес-логику и циклы на JavaScript внутри QML:** никакой обработки JSON, парсинга логов или вычислений в QML-скриптах.
+- **Не хардкодить координаты (`x`, `y`) и цвета:** использовать только `anchors`, `Layouts` и дизайн-токены из `Theme.qml`.
+- **Не нарушать правила `cxx-qt` из раздела 11:** не называть методы `setX` (конфликт с сеттерами `#[qproperty]`) и избегать самопривязок в делегатах (`installed: installed`).
+- **Не менять систему сборки:** GUI собирается строго через `cargo` + `gui/build.rs` (`cxx-qt-build`), без CMake и `.pro`-файлов.
+
+### Статус ремейка (GUI 0.1.8, зима 2026)
+
+Сделано (проверено скриншотами `RUNA_SCREENSHOT` на offscreen и живым
+запуском под Hyprland/Wayland):
+
+- **Каркас окна** (`Main.qml`): безрамочное окно, кастомный титлбар с
+  перетаскиванием (`startSystemMove`), кнопки свернуть/развернуть/закрыть,
+  левый сайдбар с анимированной полосой активной вкладки, кроссфейд страниц,
+  нижний выдвижной журнал, toast, горячие клавиши `Ctrl+1..5`, `Ctrl+L`,
+  `Ctrl+N`, `Esc`.
+- **Токены**: Rust-singleton `Theme` (`gui/src/theme.rs`) — цвета, радиусы,
+  длительности (`durFast/Mid/Slow/Expressive`) и пружины (`springFast*`,
+  `spring*`, `springSoft*`, `springBounce*`, `springMass`); `Theme.accent`
+  перезаписывается из настроек и сохраняется в `config.json` (ключ `accent`,
+  `#rgb`/`#rrggbb`). Каждый QML обязан импортировать `Runa 1.0`.
+- **Компонентный кит** (`gui/qml/`, плоско): `RButton`, `RIconButton`,
+  `RTextField`, `RSwitch`, `RSlider`, `RCard`, `RBadge`, `RProgressBar`,
+  `RSpinner`, `RSelect`, `RSegmented`, `RDialog`, `RToast`, `RNavItem`,
+  `RBuildCard`, `RAmbient`, `RIcon` (векторные иконки, без SVG-файлов).
+  Все состояния (hover/press/focus/checked) анимированы `Behavior` в духе
+  **M3 Expressive**: fast spatial springs, state layers, ripple у кнопок,
+  spring-индикаторы навигации/сегментов/переключателей, fade-through+scale
+  переходы страниц, list `add/remove/displaced` transitions, плавный
+  скроллбар. В QML пружины задаются
+  `SpringAnimation { spring: Theme.spr...; damping: Theme.spr...; mass: Theme.springMass }`.
+  Важно: в Qt `spring`/`damping` безразмерные (рабочий диапазон ~10–26 и
+  0.5–1.0); SI-значения вроде 900/27 дают разнос интегратора — не использовать.
+- **Страницы**: `HomePage` (лобби: герой активной сборки, статистика,
+  недавние), `LibraryPage` (поиск + сетка + тулбар выбранной сборки),
+  `SettingsPage` (профиль + оффлайн-UUID, память с пресетами,
+  ассеты/снапшоты/каталог, акцентные цвета, «О программе»; разрешение окна
+  и потоки загрузок в UI не настраиваются — размер окна задаёт сам Minecraft),
+  `FriendsPage` (переписан визуально, вся ZeroTier-логика сохранена),
+  `ModsPage` (поиск Modrinth, мультивыбор, установка выбранных, вкладка
+  «Установленные» с удалением и подтверждением). Панель «Настройки запуска»
+  из прототипа перенесена в `SettingsPage`.
+- **Шрифт**: Manrope (`OFL`) встроен в qrc, регистрируется в C++
+  (`runa_boot.cpp`) и становится дефолтным.
+- **Локализация**: `runa-core::i18n` читает `language` из конфига или
+  системную локаль (`LC_ALL`/`LC_MESSAGES`/`LANG`/`LANGUAGE`): `ru` → русский,
+  иначе English. CLI и сообщения backend/worker используют `tr`/`tf`; QML
+  использует `qsTr()` с `gui/i18n/runa_ru.ts` (`.qm` собирается `build.rs` через
+  `lrelease6` и встраивается в qrc). `SettingsPage` содержит панель «Язык»
+  (`Auto`/`English`/`Русский`, `Backend.applyLanguage` → `runa_set_language` +
+  `QQmlEngine::retranslate()`).
+- **Отладка**: `RUNA_PAGE`, `RUNA_SCROLL`, `RUNA_SCREENSHOT` (см. §9).
+
+Осталось по M7:
+
+- Нативные `QAbstractListModel` вместо JSON→ListModel для версий, модов и
+  лога (сейчас списки небольшие, но для каталога Modrinth это следующий шаг).
+- Размытие подложки модалок (`MultiEffect` по снимку фона) и тень окна.
+- Иконки приложения/трей, portable-режим.
