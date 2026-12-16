@@ -42,11 +42,11 @@ Runa — независимый **оффлайн-лаунчер Minecraft** бе
 runa/
 ├── Cargo.toml              # workspace, общие версии зависимостей, release-профиль
 ├── rust-toolchain.toml     # stable + rustfmt + clippy
-├── build.sh                # сборка → dist/runa + dist/runa-net-helper (+ --gui)
+├── build.sh                # сборка → dist/runa + dist/runa-net-helper (+ --gui/--bundle)
 ├── test.sh                 # fmt + clippy + tests
 ├── install.sh              # установка runa/runa-gui → prefix, helper → /usr/local (sudo сам; --no-helper)
 ├── scripts/
-│   └── install.sh          # standalone-установка CLI + helper из release (curl | sh; --no-helper)
+│   └── install.sh          # standalone: CLI всегда, GUI/helper по вопросам или флагам
 ├── README.md               # публичный README (RU + EN, якоря #ru/#en)
 ├── AGENTS.md               # этот файл
 ├── LICENSE                 # полный текст GNU GPL v3
@@ -256,12 +256,13 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 ./test.sh                     # fmt + clippy + tests
 ./test.sh --fix               # автоисправления
 ./build.sh --gui              # + GUI → dist/runa-gui (Qt 6, cxx-qt)
+./build.sh --bundle           # GUI + все asset'ы релиза → dist/release-v<version>
 ./install.sh                  # runa/runa-gui → ~/.local, helper → /usr/local (sudo сам)
 ./install.sh --no-helper      # только runa/runa-gui, без helper и sudo
 ./install.sh --prefix /usr/local  # системная установка (sudo запросится сам)
 ./install.sh --uninstall      # удалить установленные файлы (включая helper)
-./scripts/install.sh          # скачать CLI из GitHub release и поставить в ~/.local
-curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | sh
+./scripts/install.sh          # CLI всегда; GUI/helper спрашивает (--gui/--no-gui/--helper/--no-helper)
+curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
 cargo run -p runa-cli -- info # запуск из исходников
 (cd gui && cargo build --release)  # только GUI
 ./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных
@@ -422,17 +423,19 @@ cargo run -p runa-cli -- info # запуск из исходников
 - `crates/net-helper` — отдельный привилегированный бинарь
   `runa-net-helper`; фиксированные подкоманды, без произвольного shell.
 - Установка helper: `/usr/local/libexec/runa/runa-net-helper`, режим 755, без
-  setuid. Ставится автоматически вместе с CLI/GUI; скрипт сам вызывает `sudo`
-  для системных путей. Единственный флаг — `--no-helper` (отказ от helper).
+  setuid. Ставится только по желанию: `scripts/install.sh` спрашивает отдельно
+  (или флаги `--helper`/`--no-helper`); скрипт сам вызывает `sudo` для системных
+  путей. GUI тоже опционален: отдельный вопрос или `--gui`/`--no-gui`.
 - MVP-авторизация: `pkexec runa-net-helper ...` (это уже polkit). Позже —
   D-Bus-сервис с собственным polkit-action `io.github.hexas1x.runamc.network`.
 - `gui/src/backend.rs`/`worker.rs` — асинхронный статус, prepare/reset,
   QObject-свойства; `gui/qml/FriendsPage.qml` — вкладка «Друзья».
 - CLI: `runa net status|join|prepare|update-port|reset` для отладки; GUI не
   зависит от CLI-вывода и вызывает helper напрямую через `pkexec`.
-- `./install.sh` и `scripts/install.sh` ставят helper вместе с лаунчером в
-  `/usr/local/libexec/runa` (sudo запрашивается автоматически); `--no-helper`
-  пропускает его. `find_net_helper` ищет `RUNA_NET_HELPER`, рядом с бинарём
+- `scripts/install.sh` ставит helper только после отдельного вопроса (или
+  `--helper`) в `/usr/local/libexec/runa`; `--no-helper` пропускает его.
+  `./install.sh` (локальная сборка) ставит helper по умолчанию, `--no-helper`
+  отключает. `find_net_helper` ищет `RUNA_NET_HELPER`, рядом с бинарём
   (`<prefix>/libexec`), в `~/.local/libexec`, затем в `/usr/local/libexec`.
 
 ### Что проверять
@@ -510,7 +513,7 @@ cargo run -p runa-cli -- info # запуск из исходников
 
 1. [x] `runa-core::net` + read-only диагностика в GUI: статус, сети, IP,
    PRIVATE/PUBLIC, маршруты. Без root и без изменений.
-2. [x] `crates/net-helper` + автоматическая установка с лаунчером (sudo
+2. [x] `crates/net-helper` + установка по вопросу установщика (sudo
    запрашивается сам, `--no-helper` для отказа): `status`, `join`, `prepare`,
    `update-port`, `reset`; `pkexec`; nftables; откат.
    Состояние helper — `/var/lib/runa/net-state.json`.

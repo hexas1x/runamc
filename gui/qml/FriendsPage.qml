@@ -6,7 +6,7 @@ Item {
     id: root
 
     property var api: null
-    property var palette: ({})
+    property var colors: ({})
     property var info: ({})
     property string copyFeedback: ""
 
@@ -156,20 +156,20 @@ Item {
             spacing: 8
             Text {
                 text: "Друзья"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
             }
             Text {
                 text: "играйте с друзьями через приватную сеть ZeroTier"
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 11
             }
             Item { Layout.fillWidth: true }
             Text {
                 visible: root.copyFeedback !== ""
                 text: root.copyFeedback
-                color: palette.accent
+                color: colors.accent
                 font.pixelSize: 10
                 elide: Text.ElideMiddle
                 Layout.maximumWidth: 260
@@ -185,10 +185,10 @@ Item {
         // ZeroTier status
         Rectangle {
             Layout.fillWidth: true
-            radius: palette.radius
-            color: palette.panel
+            radius: colors.radius
+            color: colors.panel
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
             implicitHeight: ztColumn.implicitHeight + 24
 
             ColumnLayout {
@@ -205,11 +205,11 @@ Item {
                         height: 9
                         radius: 5
                         color: !root.zeroTier.available ? "#f08a8a"
-                            : (root.zeroTier.node && root.zeroTier.node.online ? palette.accent : "#e8b86d")
+                            : (root.zeroTier.node && root.zeroTier.node.online ? colors.accent : "#e8b86d")
                     }
                     Text {
                         text: "ZeroTier"
-                        color: palette.text
+                        color: colors.text
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
                     }
@@ -220,7 +220,7 @@ Item {
                                 + " · " + (root.zeroTier.node.online ? "ONLINE" : "OFFLINE")
                                 + (root.zeroTier.node.version ? " · v" + root.zeroTier.node.version : "")
                             : "недоступен"
-                        color: root.zeroTier.available ? palette.muted : "#f08a8a"
+                        color: root.zeroTier.available ? colors.muted : "#f08a8a"
                         font.pixelSize: 11
                         elide: Text.ElideMiddle
                     }
@@ -239,7 +239,7 @@ Item {
                         && !root.zeroTier.error
                     Layout.fillWidth: true
                     text: "ZeroTier One не установлен. Runa не бандлит ZeroTier — установите пакет zerotier-one отдельно."
-                    color: palette.muted
+                    color: colors.muted
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }
@@ -257,10 +257,10 @@ Item {
         // Network list and actions
         Rectangle {
             Layout.fillWidth: true
-            radius: palette.radius
-            color: palette.panel
+            radius: colors.radius
+            color: colors.panel
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
             implicitHeight: netColumn.implicitHeight + 24
 
             ColumnLayout {
@@ -274,14 +274,14 @@ Item {
                     spacing: 8
                     Text {
                         text: "Сети ZeroTier"
-                        color: palette.text
+                        color: colors.text
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                     }
                     Text {
                         Layout.fillWidth: true
                         text: "Runa меняет настройки только выбранной сети; остальные не трогает"
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 10
                         elide: Text.ElideRight
                     }
@@ -291,9 +291,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.min(176, Math.max(48, networksModel.count * 58 + 8))
                     radius: 8
-                    color: palette.surface
+                    color: colors.surface
                     border.width: 1
-                    border.color: palette.line
+                    border.color: colors.line
 
                     ListView {
                         id: networksList
@@ -338,26 +338,26 @@ Item {
                                     spacing: 6
                                     Text {
                                         text: (selected ? "● " : "") + id
-                                        color: selected ? palette.accent : palette.text
+                                        color: selected ? colors.accent : colors.text
                                         font.pixelSize: 11
                                         font.weight: Font.DemiBold
                                     }
                                     Text {
                                         text: name
-                                        color: palette.muted
+                                        color: colors.muted
                                         font.pixelSize: 10
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
                                     Text {
                                         text: status + " · " + kind
-                                        color: isPublic || isDenied ? "#f08a8a" : palette.muted
+                                        color: isPublic || isDenied ? "#f08a8a" : colors.muted
                                         font.pixelSize: 10
                                     }
                                 }
                                 Text {
                                     text: "IP " + address + " · " + iface + " · " + flags
-                                    color: palette.muted
+                                    color: colors.muted
                                     font.pixelSize: 9
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
@@ -392,7 +392,7 @@ Item {
                         text: root.zeroTier.available
                             ? "Сетей нет — вступите в сеть по ID"
                             : "Сначала установите и запустите ZeroTier One"
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 11
                     }
                 }
@@ -433,10 +433,10 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: palette.radius
-            color: palette.panel
+            radius: colors.radius
+            color: colors.panel
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
 
             ScrollView {
                 anchors.fill: parent
@@ -455,8 +455,8 @@ Item {
                             height: 9
                             radius: 5
                             color: root.prepared && root.selectedReady && root.portFresh
-                                ? palette.accent
-                                : (root.prepared ? "#e8b86d" : palette.muted)
+                                ? colors.accent
+                                : (root.prepared ? "#e8b86d" : colors.muted)
                         }
                         Text {
                             text: root.prepared
@@ -465,8 +465,8 @@ Item {
                                     : "Правила Runa применены, но требуют внимания")
                                 : "Защита Runa не настроена"
                             color: root.prepared && root.selectedReady && root.portFresh
-                                ? palette.accent
-                                : palette.text
+                                ? colors.accent
+                                : colors.text
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
@@ -474,7 +474,7 @@ Item {
                         Text {
                             visible: api.netBusy
                             text: "выполняется…"
-                            color: palette.accent
+                            color: colors.accent
                             font.pixelSize: 10
                         }
                     }
@@ -483,7 +483,7 @@ Item {
                         visible: root.selectedNetwork === null
                         Layout.fillWidth: true
                         text: "Выберите сеть ZeroTier в списке выше или вступите в неё по Network ID. Network ID хранится в общем конфиге Runa."
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
                     }
@@ -517,9 +517,9 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: netDetail.implicitHeight + 16
                         radius: 8
-                        color: palette.surface
+                        color: colors.surface
                         border.width: 1
-                        border.color: palette.line
+                        border.color: colors.line
 
                         ColumnLayout {
                             id: netDetail
@@ -531,7 +531,7 @@ Item {
                                     + " · " + (root.selectedNetwork ? root.selectedNetwork.name : "")
                                     + " · " + (root.selectedNetwork ? root.selectedNetwork.kind : "")
                                     + " · " + (root.selectedNetwork ? root.selectedNetwork.status : "")
-                                color: palette.text
+                                color: colors.text
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
                             }
@@ -542,7 +542,7 @@ Item {
                                         : "-")
                                     + " · интерфейс: " + (root.selectedNetwork && root.selectedNetwork.interface
                                         ? root.selectedNetwork.interface : "-")
-                                color: palette.muted
+                                color: colors.muted
                                 font.pixelSize: 10
                                 wrapMode: Text.Wrap
                             }
@@ -552,7 +552,7 @@ Item {
                                     + " · allowDefault=" + (root.selectedNetwork && root.selectedNetwork.allowDefault ? "да" : "нет")
                                     + " · allowGlobal=" + (root.selectedNetwork && root.selectedNetwork.allowGlobal ? "да" : "нет")
                                     + " · allowManaged=" + (root.selectedNetwork && root.selectedNetwork.allowManaged ? "да" : "нет")
-                                color: palette.muted
+                                color: colors.muted
                                 font.pixelSize: 10
                                 wrapMode: Text.Wrap
                             }
@@ -578,7 +578,7 @@ Item {
                         spacing: 8
                         Text {
                             text: "Адрес для друга: " + root.connectionAddress
-                            color: root.prepared ? palette.accent : palette.text
+                            color: root.prepared ? colors.accent : colors.text
                             font.pixelSize: 12
                             font.weight: Font.DemiBold
                         }
@@ -607,7 +607,7 @@ Item {
                         text: "Runa открывает только TCP " + (info.statePort || root.effectivePort)
                             + " на " + (info.stateInterface || "zt*")
                             + ". Друг тоже должен применить правила Runa на своём ПК. Оффлайн-ник не защищён от подделки."
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 10
                         wrapMode: Text.Wrap
                     }
@@ -623,7 +623,7 @@ Item {
                         visible: api.status !== ""
                         Layout.fillWidth: true
                         text: api.status
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 10
                         wrapMode: Text.Wrap
                     }
@@ -668,23 +668,23 @@ Item {
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.NoButton
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 8
             Text {
                 text: "Подключение к сети ZeroTier"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
             Text {
                 Layout.fillWidth: true
                 text: "Runa запросит права через polkit и выполнит zerotier-cli join для выбранного Network ID. Сеть должна быть приватной и уже созданной в ZeroTier Central."
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
@@ -692,14 +692,13 @@ Item {
                 id: joinField
                 Layout.fillWidth: true
                 placeholderText: "16 hex-символов, например 8056c2e21c000001"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 12
-                selectByMouse: true
                 background: Rectangle {
                     radius: 8
-                    color: palette.surface
+                    color: colors.surface
                     border.width: 1
-                    border.color: parent.activeFocus ? "#33544a" : palette.line
+                    border.color: parent.activeFocus ? "#33544a" : colors.line
                 }
             }
             RowLayout {
@@ -737,16 +736,16 @@ Item {
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.NoButton
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 8
             Text {
                 text: "Пригласить друга в сеть"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
@@ -756,7 +755,7 @@ Item {
                     + "2. Друг вступает в неё по Network ID (кнопка «Присоединиться» или zerotier-cli join).\n"
                     + "3. Владелец сети авторизует node ID друга в ZeroTier Central.\n"
                     + "4. После статуса OK Runa подготовит защиту на обоих ПК."
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
@@ -764,9 +763,9 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: inviteCol.implicitHeight + 16
                 radius: 8
-                color: palette.surface
+                color: colors.surface
                 border.width: 1
-                border.color: palette.line
+                border.color: colors.line
                 ColumnLayout {
                     id: inviteCol
                     anchors.fill: parent
@@ -775,18 +774,16 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Network ID: " + (info.selectedNetwork || "сеть не выбрана")
-                        color: palette.text
+                        color: colors.text
                         font.pixelSize: 12
                         font.family: "monospace"
-                        selectByMouse: true
                     }
                     Text {
                         Layout.fillWidth: true
                         text: "Ваш node ID: " + ((zeroTier.node && zeroTier.node.nodeId) || "-")
-                        color: palette.text
+                        color: colors.text
                         font.pixelSize: 12
                         font.family: "monospace"
-                        selectByMouse: true
                     }
                 }
             }
@@ -833,10 +830,10 @@ Item {
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.NoButton
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 8
@@ -844,7 +841,7 @@ Item {
                 Layout.fillWidth: true
                 Text {
                     text: "Сохранённые сервера"
-                    color: palette.text
+                    color: colors.text
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
                 }
@@ -859,7 +856,7 @@ Item {
             Text {
                 Layout.fillWidth: true
                 text: "Хранятся в <каталог данных>/servers.json без секретов. Это адреса друзей для копирования в Minecraft."
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 10
                 wrapMode: Text.Wrap
             }
@@ -867,9 +864,9 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: 8
-                color: palette.surface
+                color: colors.surface
                 border.width: 1
-                border.color: palette.line
+                border.color: colors.line
                 ListView {
                     id: serversList
                     anchors.fill: parent
@@ -889,7 +886,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: name + "  ·  " + endpoint
-                            color: palette.text
+                            color: colors.text
                             font.pixelSize: 11
                             elide: Text.ElideMiddle
                         }
@@ -912,7 +909,7 @@ Item {
                     visible: serversModel.count === 0
                     anchors.centerIn: parent
                     text: "Пока нет сохранённых серверов"
-                    color: palette.muted
+                    color: colors.muted
                     font.pixelSize: 11
                 }
             }
@@ -931,43 +928,40 @@ Item {
                     id: serverName
                     Layout.preferredWidth: 120
                     placeholderText: "Имя"
-                    color: palette.text
+                    color: colors.text
                     font.pixelSize: 11
-                    selectByMouse: true
                     background: Rectangle {
                         radius: 8
-                        color: palette.surface
+                        color: colors.surface
                         border.width: 1
-                        border.color: parent.activeFocus ? "#33544a" : palette.line
+                        border.color: parent.activeFocus ? "#33544a" : colors.line
                     }
                 }
                 TextField {
                     id: serverAddress
                     Layout.fillWidth: true
                     placeholderText: "IP или адрес (например 10.147.20.9)"
-                    color: palette.text
+                    color: colors.text
                     font.pixelSize: 11
-                    selectByMouse: true
                     background: Rectangle {
                         radius: 8
-                        color: palette.surface
+                        color: colors.surface
                         border.width: 1
-                        border.color: parent.activeFocus ? "#33544a" : palette.line
+                        border.color: parent.activeFocus ? "#33544a" : colors.line
                     }
                 }
                 TextField {
                     id: serverPort
                     Layout.preferredWidth: 72
                     text: root.effectivePort
-                    color: palette.text
+                    color: colors.text
                     font.pixelSize: 11
-                    selectByMouse: true
                     validator: IntValidator { bottom: 1; top: 65535 }
                     background: Rectangle {
                         radius: 8
-                        color: palette.surface
+                        color: colors.surface
                         border.width: 1
-                        border.color: parent.activeFocus ? "#33544a" : palette.line
+                        border.color: parent.activeFocus ? "#33544a" : colors.line
                     }
                 }
                 RButton {
@@ -1000,10 +994,10 @@ Item {
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.NoButton
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 8
@@ -1011,7 +1005,7 @@ Item {
                 Layout.fillWidth: true
                 Text {
                     text: "Локальная сеть и безопасность"
-                    color: palette.text
+                    color: colors.text
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
                 }
@@ -1033,7 +1027,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Runa не бандлит ZeroTier и не открывает порты в интернет (без UPnP). Правила живут только в отдельной таблице nftables inet runa_net и не меняют глобальную policy."
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
                     }
@@ -1045,7 +1039,7 @@ Item {
                             + "\nallowDefault=" + (root.selectedNetwork && root.selectedNetwork.allowDefault ? "да" : "нет")
                             + " · allowGlobal=" + (root.selectedNetwork && root.selectedNetwork.allowGlobal ? "да" : "нет")
                             + " · allowManaged=" + (root.selectedNetwork && root.selectedNetwork.allowManaged ? "да" : "нет")
-                        color: palette.text
+                        color: colors.text
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
                     }
@@ -1067,22 +1061,21 @@ Item {
                         spacing: 8
                         Text {
                             text: "Порт Minecraft по умолчанию"
-                            color: palette.muted
+                            color: colors.muted
                             font.pixelSize: 11
                         }
                         TextField {
                             id: defaultPortField
                             Layout.preferredWidth: 86
                             text: info.defaultPort || 25565
-                            color: palette.text
+                            color: colors.text
                             font.pixelSize: 11
-                            selectByMouse: true
                             validator: IntValidator { bottom: 1; top: 65535 }
                             background: Rectangle {
                                 radius: 8
-                                color: palette.surface
+                                color: colors.surface
                                 border.width: 1
-                                border.color: parent.activeFocus ? "#33544a" : palette.line
+                                border.color: parent.activeFocus ? "#33544a" : colors.line
                             }
                         }
                         RButton {
@@ -1103,7 +1096,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: "После подтверждения в текущей игровой сессии Runa сама обновит правило при Open to LAN"
-                            color: palette.muted
+                            color: colors.muted
                             font.pixelSize: 10
                             wrapMode: Text.Wrap
                         }
@@ -1111,14 +1104,14 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 1
-                        color: palette.line
+                        color: colors.line
                     }
                     Text {
                         Layout.fillWidth: true
                         text: "Помощник: " + (root.helperInstalled
                             ? (helper.path || "установлен")
                             : "не установлен (sudo ./install.sh --system)")
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 10
                         wrapMode: Text.WrapAnywhere
                     }
@@ -1134,7 +1127,7 @@ Item {
                                         : ", состояние таблицы недоступно без root"))
                                 + (root.nft.error ? " (" + root.nft.error + ")" : "")
                             : ""
-                        color: root.nft && root.nft.tablePresent === true ? palette.accent : palette.muted
+                        color: root.nft && root.nft.tablePresent === true ? colors.accent : colors.muted
                         font.pixelSize: 10
                         wrapMode: Text.Wrap
                     }
@@ -1149,7 +1142,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Перед любым изменением Runa показывает окно подтверждения: что меняется, зачем и какие порты открываются. Сброс удаляет только таблицу Runa и возвращает только те флаги ZeroTier, которые меняла Runa."
-                        color: palette.muted
+                        color: colors.muted
                         font.pixelSize: 10
                         wrapMode: Text.Wrap
                     }
@@ -1191,23 +1184,23 @@ Item {
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.NoButton
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 9
             Text {
                 text: "Изменить настройки сети и фаервола?"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
             Text {
                 Layout.fillWidth: true
                 text: "Будет запрошен пароль администратора (pkexec). Runa изменит только выбранную сеть и отдельную таблицу inet runa_net:"
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
@@ -1215,9 +1208,9 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: prepText.implicitHeight + 16
                 radius: 8
-                color: palette.surface
+                color: colors.surface
                 border.width: 1
-                border.color: palette.line
+                border.color: colors.line
                 Text {
                     id: prepText
                     anchors.fill: parent
@@ -1230,7 +1223,7 @@ Item {
                             ? root.selectedNetwork.interface : "zt*") + "\n"
                         + "• разрешить established/related и ICMP, остальное входящее на zt* — drop\n"
                         + "• другие сети и чужие правила nftables не меняются"
-                    color: palette.text
+                    color: colors.text
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
                 }
@@ -1238,7 +1231,7 @@ Item {
             Text {
                 Layout.fillWidth: true
                 text: "Фаервол Runa защищает только этот ПК; другу нужно применить свои правила. ZeroTier даёт сетевой доступ, но оффлайн-ник Minecraft можно подделать."
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 10
                 wrapMode: Text.Wrap
             }
@@ -1278,23 +1271,23 @@ Item {
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.NoButton
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 9
             Text {
                 text: "Сбросить настройки сети Runa?"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
             Text {
                 Layout.fillWidth: true
                 text: "Будет запрошен пароль администратора. Runa удалит только свою таблицу nftables inet runa_net и вернёт флаги allowDefault/allowGlobal, которые меняла сама. Другие сети, чужие правила и интерфейс ZeroTier не затрагиваются."
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
@@ -1337,16 +1330,16 @@ Item {
                 root.api.dismissLanPort();
         }
         background: Rectangle {
-            color: palette.panel
-            radius: palette.radius
+            color: colors.panel
+            radius: colors.radius
             border.width: 1
-            border.color: palette.line
+            border.color: colors.line
         }
         contentItem: ColumnLayout {
             spacing: 9
             Text {
                 text: "Minecraft открыл игру по локальной сети"
-                color: palette.text
+                color: colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
@@ -1356,7 +1349,7 @@ Item {
                     + ". Текущее правило Runa открывает TCP " + lanDialog.oldPort
                     + ". Обновить правило на TCP " + lanDialog.lanPort
                     + " на интерфейсе " + (info.stateInterface || "zt*") + "?"
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
@@ -1364,7 +1357,7 @@ Item {
                 visible: !!info.autoPrepare
                 Layout.fillWidth: true
                 text: "Автообновление включено: после подтверждения Runa запомнит разрешение на эту игровую сессию."
-                color: palette.muted
+                color: colors.muted
                 font.pixelSize: 10
                 wrapMode: Text.Wrap
             }

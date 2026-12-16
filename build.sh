@@ -8,6 +8,7 @@
 #   ./build.sh --clean         # cargo clean before building
 #   ./build.sh --target <T>    # cross-compile to target triple
 #   ./build.sh --gui           # also build the optional Qt/QML wrapper
+#   ./build.sh --bundle        # package release assets (implies --gui)
 #   ./build.sh -h | --help
 
 set -euo pipefail
@@ -19,9 +20,10 @@ PROFILE="release"
 CLEAN=0
 TARGET=""
 GUI=0
+BUNDLE=0
 
 usage() {
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -36,6 +38,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --gui | -g)
             GUI=1
+            shift
+            ;;
+        --bundle | -b)
+            BUNDLE=1
             shift
             ;;
         --target | -t)
@@ -54,6 +60,18 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$BUNDLE" -eq 1 ]]; then
+    if [[ "$PROFILE" != "release" ]]; then
+        echo "error: --bundle requires a release build" >&2
+        exit 1
+    fi
+    if [[ -n "$TARGET" ]]; then
+        echo "error: --bundle currently supports native builds only (GUI is not cross-compiled)" >&2
+        exit 1
+    fi
+    GUI=1
+fi
 
 CARGO_ARGS=(build)
 if [[ "$PROFILE" == "release" ]]; then
@@ -108,4 +126,53 @@ if [[ "$GUI" -eq 1 ]]; then
     cp "$ROOT/gui/target/release/runa-gui" "dist/runa-gui"
     chmod +x "dist/runa-gui" 2>/dev/null || true
     echo "==> done: dist/runa-gui"
+fi
+
+if [[ "$BUNDLE" -eq 1 ]]; then
+    VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' "$ROOT/Cargo.toml")"
+    if [[ -z "$VERSION" ]]; then
+        echo "error: could not read workspace version from Cargo.toml" >&2
+        exit 1
+    fi
+    TARGET_TRIPLE="${TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+    REL_DIR="$ROOT/dist/release-v$VERSION"
+    rm -rf "$REL_DIR"
+    mkdir -p "$REL_DIR"
+
+    cp "$ROOT/dist/runa$EXT" "$REL_DIR/runa-$TARGET_TRIPLE$EXT"
+    chmod +x "$REL_DIR/runa-$TARGET_TRIPLE$EXT"
+    if [[ -f "$ROOT/dist/runa-net-helper$EXT" ]]; then
+        cp "$ROOT/dist/runa-net-helper$EXT" "$REL_DIR/runa-net-helper-$TARGET_TRIPLE$EXT"
+        chmod +x "$REL_DIR/runa-net-helper-$TARGET_TRIPLE$EXT"
+    fi
+    cp "$ROOT/dist/runa-gui" "$REL_DIR/runa-gui-$TARGET_TRIPLE"
+    chmod +x "$REL_DIR/runa-gui-$TARGET_TRIPLE"
+    if [[ -f "$ROOT/assets/runa.svg" ]]; then
+        cp "$ROOT/assets/runa.svg" "$REL_DIR/runa.svg"
+    fi
+
+    (
+        cd "$REL_DIR"
+        FILES=("runa-$TARGET_TRIPLE$EXT")
+        if [[ -f "runa-gui-$TARGET_TRIPLE" ]]; then
+            FILES+=("runa-gui-$TARGET_TRIPLE")
+        fi
+        if [[ -f "runa-net-helper-$TARGET_TRIPLE$EXT" ]]; then
+            FILES+=("runa-net-helper-$TARGET_TRIPLE$EXT")
+        fi
+        if [[ -f "runa.svg" ]]; then
+            FILES+=("runa.svg")
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${FILES[@]}" > SHA256SUMS
+        elif command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "${FILES[@]}" > SHA256SUMS
+        else
+            echo "warning: sha256sum/shasum not found; SHA256SUMS not generated" >&2
+        fi
+    )
+
+    echo "==> release assets: dist/release-v$VERSION"
+    ls -1 "$REL_DIR"
+    echo "==> upload these files to the v$VERSION GitHub release"
 fi

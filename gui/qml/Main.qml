@@ -630,7 +630,7 @@ ApplicationWindow {
         Layout.fillWidth: true
         Layout.fillHeight: true
         api: api
-        palette: palette
+        colors: palette
     }
     }
 
