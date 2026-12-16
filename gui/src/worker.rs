@@ -50,6 +50,7 @@ pub enum NetRequest {
     Prepare { network: String, port: u16 },
     UpdatePort(u16),
     Reset,
+    GrantAccess,
 }
 
 /// Install the build's version/loader and, if `launch`, start the game.
@@ -305,6 +306,7 @@ async fn run_net_action(request: NetRequest) -> anyhow::Result<String> {
             vec!["update-port".into(), "--port".into(), port.to_string()]
         }
         NetRequest::Reset => vec!["reset".into()],
+        NetRequest::GrantAccess => vec!["grant-access".into()],
     };
     let helper = net::find_net_helper().ok_or_else(|| {
         anyhow::anyhow!(
@@ -314,14 +316,46 @@ async fn run_net_action(request: NetRequest) -> anyhow::Result<String> {
     })?;
     let pkexec = net::find_executable("pkexec")
         .ok_or_else(|| anyhow::anyhow!("{}", tr("pkexec not found (polkit required)")))?;
-    let output = tokio::process::Command::new(pkexec)
-        .arg(&helper)
-        .args(&args)
-        .output()
+    let lang = runa_core::i18n::current().code();
+    let run = |with_lang: bool| {
+        let mut command = tokio::process::Command::new(&pkexec);
+        command.arg(&helper);
+        if with_lang {
+            command.arg("--lang").arg(lang);
+        }
+        command.args(&args).output()
+    };
+    let mut output = run(true)
         .await
         .map_err(|error| anyhow::anyhow!("{}", tf("failed to run pkexec: {0}", &[&error])))?;
+    if !output.status.success() && output.stdout.iter().all(u8::is_ascii_whitespace) {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        let legacy_cli = stderr.contains("--lang")
+            || stderr.contains("unexpected argument")
+            || stderr.contains("unrecognized")
+            || stderr.contains("found argument");
+        if legacy_cli {
+            output = run(false).await.map_err(|error| {
+                anyhow::anyhow!("{}", tf("failed to run pkexec: {0}", &[&error]))
+            })?;
+        }
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout.trim().is_empty() {
+        let detail = stderr.trim();
+        anyhow::bail!(
+            "{}",
+            if detail.is_empty() {
+                tr("Administrator authorisation was cancelled").to_string()
+            } else {
+                tf(
+                    "Administrator authorisation was cancelled or failed: {0}",
+                    &[&detail],
+                )
+            }
+        );
+    }
     let response: HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
         anyhow::anyhow!(
             "{}",

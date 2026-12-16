@@ -247,6 +247,8 @@ enum NetAction {
     },
     /// Remove Runa's firewall table and restore ZeroTier flags Runa changed
     Reset,
+    /// Grant the user read access to ZeroTier's authtoken.secret (root, polkit)
+    Access,
 }
 
 #[derive(Subcommand)]
@@ -526,6 +528,10 @@ fn localized_cli() -> clap::Command {
             sub(c, &["reset"]),
             "Remove Runa's firewall table and restore ZeroTier flags Runa changed",
         );
+        about(
+            sub(c, &["access"]),
+            "Grant the user read access to ZeroTier's authtoken.secret (root, polkit)",
+        );
     }
     {
         let c = sub(&mut cmd, &["help"]);
@@ -583,6 +589,7 @@ fn help_cmd(path: &[String]) -> Result<()> {
                 "  runa -Zp [-n network] [-p port]  net prepare",
                 "  runa -Zu -p <port>               net update-port",
                 "  runa -Zr                         net reset",
+                "  runa -Za                         net access (grant authtoken read access)",
             ]
             .into_iter()
             .map(tr)
@@ -829,6 +836,16 @@ fn expand_net(mods: &str, out: &mut Vec<String>) -> Result<()> {
                 anyhow::bail!(
                     "{}",
                     tf("unknown short flag '-{0}' for {1}", &[&tail, &"net reset"])
+                );
+            }
+        }
+        Some('a') => {
+            out.push("access".to_string());
+            let tail: String = chars.collect();
+            if !tail.is_empty() {
+                anyhow::bail!(
+                    "{}",
+                    tf("unknown short flag '-{0}' for {1}", &[&tail, &"net access"])
                 );
             }
         }
@@ -1568,6 +1585,11 @@ fn net_cmd(action: NetAction) -> Result<()> {
             print_helper_message(&response, tr("Resetting Runa settings"));
             Ok(())
         }
+        NetAction::Access => {
+            let response = invoke_net_helper(&["grant-access"])?;
+            print_helper_message(&response, tr("Granting ZeroTier access"));
+            Ok(())
+        }
     }
 }
 
@@ -1623,6 +1645,14 @@ fn net_status_cmd(json: bool) -> Result<()> {
         ));
     } else if let Some(error) = &zt.error {
         lines.push(format!("ZeroTier: {error}"));
+    }
+    if zt.needs_root {
+        lines.push(
+            tr(
+                "Root access is required for ZeroTier: run `runa net access` (polkit) to grant it once.",
+            )
+            .to_string(),
+        );
     }
     if let Some(warning) = &zt.warning {
         lines.push(tf("warning: {0}", &[warning]));
@@ -1755,13 +1785,24 @@ fn invoke_net_helper(args: &[&str]) -> Result<net::HelperResponse> {
     })?;
     let pkexec = net::find_executable("pkexec")
         .ok_or_else(|| anyhow::anyhow!("{}", tr("pkexec not found (polkit required)")))?;
-    let output = std::process::Command::new(pkexec)
-        .arg(&helper)
-        .args(args)
-        .output()
+    let output = net::run_net_helper(&helper, Some(&pkexec), args)
         .map_err(|error| anyhow::anyhow!("{}", tf("failed to run pkexec: {0}", &[&error])))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout.trim().is_empty() {
+        let detail = stderr.trim();
+        anyhow::bail!(
+            "{}",
+            if detail.is_empty() {
+                tr("Administrator authorisation was cancelled").to_string()
+            } else {
+                tf(
+                    "Administrator authorisation was cancelled or failed: {0}",
+                    &[&detail],
+                )
+            }
+        );
+    }
     let response: net::HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
         anyhow::anyhow!(
             "{}",

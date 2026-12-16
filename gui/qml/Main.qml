@@ -13,7 +13,8 @@ ApplicationWindow {
     visible: true
     color: Theme.bg
     title: qsTr("Runa — offline Minecraft launcher")
-    flags: Qt.Window | Qt.FramelessWindowHint
+    // "none": Runa's own frameless title bar. "system": native Qt frame.
+    flags: Qt.Window | (api.frameless ? Qt.FramelessWindowHint : 0)
 
     property int page: 0
     property string logOpen: ""
@@ -21,6 +22,10 @@ ApplicationWindow {
     property bool maximized: visibility === Window.Maximized
     property string pendingRemove: ""
     property var versionChoices: []
+    // Boot animation state. `bootSplash` is a snapshot taken once in
+    // Component.onCompleted so toggling the setting later never replays it.
+    property bool bootSplash: false
+    property bool shellRevealed: false
 
     readonly property var pageIds: ["home", "library", "mods", "friends", "settings"]
     readonly property var pageNames: [qsTr("Home"), qsTr("Builds"), qsTr("Mods"), qsTr("Friends"), qsTr("Settings")]
@@ -54,6 +59,7 @@ ApplicationWindow {
                 toast.show(api.status, false);
         }
         function onLogTextChanged() { logView.scrollToBottom(); }
+        function onFramelessChanged() { window.reassertVisibility(); }
     }
 
     // ---------------------------------------------------------------- helpers
@@ -141,6 +147,16 @@ ApplicationWindow {
         toastItem.show(message, critical === true);
     }
 
+    // Swapping the window frame recreates the native window on some
+    // platforms; make sure it stays visible afterwards.
+    function reassertVisibility() {
+        Qt.callLater(function () {
+            window.visible = true;
+            if (window.visibility === Window.Hidden)
+                window.show();
+        });
+    }
+
     function playBuild(name) {
         if (name === "")
             return;
@@ -169,13 +185,19 @@ ApplicationWindow {
     Item {
         id: shell
         anchors.fill: parent
+        opacity: window.shellRevealed ? 1 : 0
+        scale: window.shellRevealed ? 1 : 0.988
+        transformOrigin: Item.Center
 
         // ---------------------------------------------------------- titlebar
         Item {
             id: titleBar
             width: parent.width
-            height: 46
+            height: api.frameless ? 46 : 0
+            visible: api.frameless
             z: 10
+            opacity: window.shellRevealed ? 1 : 0
+            transform: Translate { id: titleShift; y: window.shellRevealed ? 0 : -8 }
 
             MouseArea {
                 anchors.fill: parent
@@ -290,14 +312,31 @@ ApplicationWindow {
             anchors.top: titleBar.bottom
             anchors.bottom: parent.bottom
             anchors.left: parent.left
+            // Native frame: no custom title bar, so inset the sidebar into a
+            // rounded panel instead of letting the window edge cut it.
+            anchors.topMargin: api.frameless ? 12 : 0
+            anchors.bottomMargin: api.frameless ? 12 : 0
+            anchors.leftMargin: api.frameless ? 12 : 0
             width: 224
-            color: Qt.rgba(Theme.surface.r, Theme.surface.g, Theme.surface.b, 0.55)
-            border.width: 0
+            radius: api.frameless ? Theme.radiusLg : 0
+            antialiasing: true
+            color: Qt.rgba(Theme.surface.r, Theme.surface.g, Theme.surface.b,
+                           api.frameless ? 0.82 : 0.55)
+            border.width: api.frameless ? 1 : 0
+            border.color: Theme.border
+            opacity: window.shellRevealed ? 1 : 0
+            Behavior on radius {
+                NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+            }
+            transform: Translate { id: sidebarShift; x: window.shellRevealed ? 0 : -16 }
 
             Rectangle {
                 anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.topMargin: parent.radius
+                anchors.bottomMargin: parent.radius
                 width: 1
-                height: parent.height
                 color: Theme.border
                 opacity: 0.8
             }
@@ -516,11 +555,23 @@ ApplicationWindow {
         }
 
         // ----------------------------------------------------------- content
-        Item {
+        // Frameless (Qt) mode: sidebar and content are two rounded panels
+        // floating on the ambient canvas with equal 12 px gutters.
+        Rectangle {
+            radius: api.frameless ? Theme.radiusLg : 0
+            antialiasing: true
+            color: Qt.rgba(Theme.surface.r, Theme.surface.g, Theme.surface.b,
+                           api.frameless ? 0.42 : 0)
+            border.width: api.frameless ? 1 : 0
+            border.color: Theme.border
             anchors.top: titleBar.bottom
             anchors.bottom: parent.bottom
             anchors.left: sidebar.right
             anchors.right: parent.right
+            anchors.topMargin: api.frameless ? 4 : 0
+            anchors.bottomMargin: api.frameless ? 4 : 0
+            anchors.rightMargin: api.frameless ? 12 : 0
+            anchors.leftMargin: api.frameless ? 12 : 0
 
             Item {
                 id: pageHost
@@ -529,6 +580,8 @@ ApplicationWindow {
                 anchors.rightMargin: 28
                 anchors.topMargin: 8
                 anchors.bottomMargin: 8
+                opacity: window.shellRevealed ? 1 : 0
+                transform: Translate { id: pageShift; y: window.shellRevealed ? 0 : 12 }
 
                 HomePage {
                     anchors.fill: parent
@@ -618,6 +671,9 @@ ApplicationWindow {
             anchors.left: sidebar.right
             anchors.right: parent.right
             anchors.bottom: parent.bottom
+            anchors.leftMargin: api.frameless ? 12 : 0
+            anchors.rightMargin: api.frameless ? 12 : 0
+            anchors.bottomMargin: api.frameless ? 12 : 0
             height: window.logOpen === "log" ? 208 : 0
             visible: height > 0.5
             enabled: window.logOpen === "log"
@@ -850,6 +906,119 @@ ApplicationWindow {
         }
 
     }
+
+        // --------------------------------------------------------- boot splash
+        // Sits above the whole shell, then destroys itself when dissolved.
+        Loader {
+            id: splashLoader
+            anchors.fill: parent
+            z: 200
+            active: window.bootSplash
+            sourceComponent: Component {
+                RSplash {
+                    version: api.version
+                    onReveal: window.revealShell()
+                    onDone: window.bootSplash = false
+                }
+            }
+        }
+    }
+
+    // Shell hand-off: chrome settles first, the page content follows.
+    ParallelAnimation {
+        id: shellReveal
+
+        NumberAnimation {
+            target: shell
+            property: "opacity"
+            from: 0
+            to: 1
+            duration: Theme.durMid + 80
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: shell
+            property: "scale"
+            from: 0.988
+            to: 1
+            duration: Theme.durExpressive + 80
+            easing.type: Easing.OutQuint
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: 40 }
+            ParallelAnimation {
+                NumberAnimation {
+                    target: titleBar
+                    property: "opacity"
+                    from: 0
+                    to: 1
+                    duration: Theme.durMid
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: titleShift
+                    property: "y"
+                    from: -8
+                    to: 0
+                    duration: Theme.durSlow
+                    easing.type: Easing.OutQuint
+                }
+                NumberAnimation {
+                    target: sidebar
+                    property: "opacity"
+                    from: 0
+                    to: 1
+                    duration: Theme.durMid
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: sidebarShift
+                    property: "x"
+                    from: -16
+                    to: 0
+                    duration: Theme.durSlow
+                    easing.type: Easing.OutQuint
+                }
+            }
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: 120 }
+            ParallelAnimation {
+                NumberAnimation {
+                    target: pageHost
+                    property: "opacity"
+                    from: 0
+                    to: 1
+                    duration: Theme.durMid
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: pageShift
+                    property: "y"
+                    from: 12
+                    to: 0
+                    duration: Theme.durSlow + 120
+                    easing.type: Easing.OutQuint
+                }
+            }
+        }
+    }
+
+    function revealShell() {
+        if (window.shellRevealed)
+            return;
+        window.shellRevealed = true;
+        shellReveal.restart();
+    }
+
+    // Safety net: if the splash ever fails to load, the shell still appears.
+    Timer {
+        interval: 6000
+        running: window.bootSplash && !window.shellRevealed
+        onTriggered: {
+            window.bootSplash = false;
+            window.revealShell();
+        }
     }
 
     // ------------------------------------------------------------- actions
@@ -921,6 +1090,8 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        window.bootSplash = api.splashEnabled;
+        window.shellRevealed = !window.bootSplash;
         window.reloadBuilds();
         window.reloadVersions();
         window.reloadMods();
@@ -946,9 +1117,10 @@ ApplicationWindow {
             api.refresh();
     }
 
-    // Dev helper: RUNA_SCREENSHOT=/path.png renders the window, then quits.
+    // Dev helper: RUNA_SCREENSHOT=/path.png renders the window, then quits
+    // (RUNA_SCREENSHOT_AT=<ms> overrides the 1400 ms settle delay).
     Timer {
-        interval: 1400
+        interval: api.screenshotDelay
         running: api.screenshotPath !== ""
         onTriggered: stage.grabToImage(function (result) {
             result.saveToFile(api.screenshotPath);

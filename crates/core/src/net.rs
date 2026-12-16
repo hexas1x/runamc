@@ -11,10 +11,14 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{tf, tr};
 use crate::paths::RootPaths;
 
 /// Installed location of the privileged helper (no setuid; invoked via pkexec).
 pub const NET_HELPER_PATH: &str = "/usr/local/libexec/runa/runa-net-helper";
+/// ZeroTier's local API token. Readable only by root by default, so the helper
+/// can grant the user read access with a file ACL when asked.
+pub const ZEROTIER_AUTHTOKEN_PATH: &str = "/var/lib/zerotier-one/authtoken.secret";
 /// State written by the helper so `reset` restores only what Runa changed.
 pub const NET_STATE_PATH: &str = "/var/lib/runa/net-state.json";
 pub const CENTRAL_URL: &str = "https://my.zerotier.com/";
@@ -126,6 +130,14 @@ pub struct NftStatus {
     pub error: Option<String>,
 }
 
+/// Whether the calling user can read ZeroTier's local API token.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthtokenStatus {
+    pub path: String,
+    pub readable: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HelperResponse {
@@ -147,6 +159,8 @@ pub struct HelperResponse {
     pub state: Option<HelperState>,
     #[serde(default)]
     pub nft: Option<NftStatus>,
+    #[serde(default)]
+    pub authtoken: Option<AuthtokenStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -167,6 +181,9 @@ pub struct NetStatus {
     /// `zerotier-cli` was found and `info` succeeded.
     pub available: bool,
     pub access_denied: bool,
+    /// ZeroTier's `authtoken.secret` is not readable by the current user.
+    #[serde(default)]
+    pub needs_root: bool,
     pub error: Option<String>,
     pub warning: Option<String>,
     pub node: Option<NodeInfo>,
@@ -175,7 +192,7 @@ pub struct NetStatus {
 
 impl Default for NetStatus {
     fn default() -> Self {
-        Self::unavailable("Проверка ZeroTier ещё не выполнялась")
+        Self::unavailable(tr("ZeroTier check has not run yet"))
     }
 }
 
@@ -184,6 +201,7 @@ impl NetStatus {
         Self {
             available: false,
             access_denied: false,
+            needs_root: false,
             error: Some(message.into()),
             warning: None,
             node: None,
@@ -505,7 +523,9 @@ fn overlaps(a: u32, a_prefix: u8, b: u32, b_prefix: u8) -> bool {
 /// when ZeroTier is missing or the CLI needs root.
 pub fn fetch_status() -> NetStatus {
     let Some(cli) = find_zerotier_cli() else {
-        return NetStatus::unavailable("ZeroTier не установлен: `zerotier-cli` не найден в PATH");
+        return NetStatus::unavailable(tr(
+            "ZeroTier is not installed: `zerotier-cli` not found in PATH",
+        ));
     };
     fetch_status_with(&cli)
 }
@@ -515,35 +535,43 @@ pub fn fetch_status_with(cli: &Path) -> NetStatus {
     let info_out = match Command::new(cli).args(["info", "-j"]).output() {
         Ok(output) => output,
         Err(error) => {
-            return NetStatus::unavailable(format!(
-                "Не удалось запустить {}: {error}",
-                cli.display()
-            ));
+            return NetStatus::unavailable(tf("Failed to run {0}: {1}", &[&cli.display(), &error]));
         }
     };
     if !info_out.status.success() {
         let text = process_text(&info_out.stdout, &info_out.stderr);
         let lower = text.to_lowercase();
-        let access_denied = lower.contains("access denied")
+        // ZeroTier stores its API token in a root-only file. This is not a
+        // failure: the helper can grant read access once (polkit).
+        let needs_root = lower.contains("authtoken.secret");
+        let access_denied = needs_root
+            || lower.contains("access denied")
             || lower.contains("permission denied")
             || lower.contains("operation not permitted");
-        let message = if access_denied {
-            "Нет доступа к ZeroTier CLI. Запускайте от пользователя с доступом к \
-             zerotier-one (группа zerotier) или используйте helper."
-                .to_string()
+        let message = if needs_root {
+            tr(
+                "Root access is required to read ZeroTier's authtoken.secret. Grant access once — Runa will request administrator rights via polkit.",
+            )
+            .to_string()
+        } else if access_denied {
+            tr(
+                "No access to ZeroTier CLI. Run as a user with access to zerotier-one (zerotier group) or use the helper.",
+            )
+            .to_string()
         } else if lower.contains("cannot connect")
             || lower.contains("connection refused")
             || lower.contains("not running")
         {
-            "Сервис ZeroTier не запущен или недоступен (zerotier-one).".to_string()
+            tr("ZeroTier service is not running or unavailable (zerotier-one).").to_string()
         } else if text.is_empty() {
-            format!("zerotier-cli info завершился с {}", info_out.status)
+            tf("zerotier-cli info exited with {0}", &[&info_out.status])
         } else {
-            format!("Ошибка ZeroTier CLI: {text}")
+            tf("ZeroTier CLI error: {0}", &[&text])
         };
         return NetStatus {
             available: false,
             access_denied,
+            needs_root,
             error: Some(message),
             warning: None,
             node: None,
@@ -558,7 +586,11 @@ pub fn fetch_status_with(cli: &Path) -> NetStatus {
             return NetStatus {
                 available: true,
                 access_denied: false,
-                error: Some(format!("Не удалось разобрать ответ ZeroTier: {error:#}")),
+                needs_root: false,
+                error: Some(tf(
+                    "Failed to parse ZeroTier response: {0}",
+                    &[&format!("{error:#}")],
+                )),
                 warning: None,
                 node: None,
                 networks: Vec::new(),
@@ -569,6 +601,7 @@ pub fn fetch_status_with(cli: &Path) -> NetStatus {
     let mut status = NetStatus {
         available: true,
         access_denied: false,
+        needs_root: false,
         error: None,
         warning: None,
         node: Some(node),
@@ -581,8 +614,9 @@ pub fn fetch_status_with(cli: &Path) -> NetStatus {
             match parse_networks(&text) {
                 Ok(networks) => status.networks = networks,
                 Err(error) => {
-                    status.warning = Some(format!(
-                        "Не удалось разобрать список сетей ZeroTier: {error:#}"
+                    status.warning = Some(tf(
+                        "Failed to parse the ZeroTier network list: {0}",
+                        &[&format!("{error:#}")],
                     ));
                 }
             }
@@ -593,15 +627,17 @@ pub fn fetch_status_with(cli: &Path) -> NetStatus {
             if lower.contains("access denied") || lower.contains("permission denied") {
                 status.access_denied = true;
                 status.error = Some(
-                    "Нет доступа к списку сетей ZeroTier (нужны права/группа zerotier)."
-                        .to_string(),
+                    tr(
+                        "No access to the ZeroTier network list (zerotier group or rights required).",
+                    )
+                    .to_string(),
                 );
             } else {
-                status.warning = Some(format!("Ошибка списка сетей ZeroTier: {text}"));
+                status.warning = Some(tf("ZeroTier network list error: {0}", &[&text]));
             }
         }
         Err(error) => {
-            status.warning = Some(format!("Не удалось запустить listnetworks: {error}"));
+            status.warning = Some(tf("Failed to run listnetworks: {0}", &[&error]));
         }
     }
 
@@ -616,6 +652,47 @@ fn process_text(stdout: &[u8], stderr: &[u8]) -> String {
     String::from_utf8_lossy(stdout).trim().to_string()
 }
 
+/// Run the helper directly (read-only status) or through `elevated` (sudo/pkexec).
+/// Passes the active UI language; older helpers without `--lang` are retried
+/// without the flag so a stale installed helper keeps working.
+pub fn run_net_helper(
+    helper: &Path,
+    elevated: Option<&Path>,
+    args: &[&str],
+) -> std::io::Result<std::process::Output> {
+    let build = |with_lang: bool| {
+        let mut command = match elevated {
+            Some(tool) => {
+                let mut command = Command::new(tool);
+                command.arg(helper);
+                command
+            }
+            None => Command::new(helper),
+        };
+        if with_lang {
+            command.arg("--lang").arg(crate::i18n::current().code());
+        }
+        command.args(args);
+        command
+    };
+    let first = build(true).output()?;
+    if !first.status.success()
+        && first.stdout.is_empty()
+        && is_legacy_helper_cli_error(&first.stderr)
+    {
+        return build(false).output();
+    }
+    Ok(first)
+}
+
+fn is_legacy_helper_cli_error(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    text.contains("--lang")
+        || text.contains("unexpected argument")
+        || text.contains("unrecognized")
+        || text.contains("found argument")
+}
+
 /// Run the installed helper's read-only `status` directly (no pkexec).
 pub fn fetch_helper_report() -> HelperReport {
     let Some(path) = find_net_helper() else {
@@ -627,12 +704,14 @@ pub fn fetch_helper_report() -> HelperReport {
                 .or_else(|| Some(NET_HELPER_PATH.to_string())),
             response: None,
             error: Some(
-                "runa-net-helper не установлен — переустановите Runa (./install.sh или скрипт установки)"
-                    .to_string(),
+                tr(
+                    "runa-net-helper is not installed — reinstall Runa (./install.sh or the install script)",
+                )
+                .to_string(),
             ),
         };
     };
-    helper_report_from_output(&path, Command::new(&path).arg("status").output())
+    helper_report_from_output(&path, run_net_helper(&path, None, &["status"]))
 }
 
 fn helper_report_from_output(
@@ -648,7 +727,7 @@ fn helper_report_from_output(
                     path: Some(path.display().to_string()),
                     response: None,
                     error: Some(if stderr.is_empty() {
-                        format!("helper завершился с {}", output.status)
+                        tf("helper exited with {0}", &[&output.status])
                     } else {
                         stderr
                     }),
@@ -668,13 +747,16 @@ fn helper_report_from_output(
                         installed: true,
                         path: Some(path.display().to_string()),
                         response: None,
-                        error: Some(format!(
-                            "Некорректный ответ helper: {error}{}",
-                            if stderr.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" ({stderr})")
-                            }
+                        error: Some(tf(
+                            "Invalid helper response: {0}{1}",
+                            &[
+                                &error,
+                                &if stderr.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({stderr})")
+                                },
+                            ],
                         )),
                     }
                 }
@@ -684,7 +766,7 @@ fn helper_report_from_output(
             installed: true,
             path: Some(path.display().to_string()),
             response: None,
-            error: Some(format!("Не удалось запустить helper: {error}")),
+            error: Some(tf("Failed to run helper: {0}", &[&error])),
         },
     }
 }
@@ -699,10 +781,10 @@ pub fn fetch_helper_report_elevated() -> HelperReport {
             installed: true,
             path: Some(path.display().to_string()),
             response: None,
-            error: Some("sudo/pkexec не найден — нет способа запросить root".to_string()),
+            error: Some(tr("sudo/pkexec not found — no way to request root").to_string()),
         };
     };
-    helper_report_from_output(&path, Command::new(tool).arg(&path).arg("status").output())
+    helper_report_from_output(&path, run_net_helper(&path, Some(&tool), &["status"]))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -790,6 +872,35 @@ mod tests {
         assert_eq!(node.version, "1.14.0");
         assert!(parse_info("{}").is_err());
         assert!(parse_info("not json").is_err());
+    }
+
+    #[test]
+    fn detects_authtoken_permission_error_as_needs_root() {
+        let dir = std::env::temp_dir().join("runa-net-authtoken-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("zerotier-cli");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\necho '/usr/bin/zerotier-cli: authtoken.secret not found or readable in /var/lib/zerotier-one (try again as root)' >&2\nexit 1\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let status = fetch_status_with(&cli);
+        assert!(!status.available);
+        assert!(status.needs_root);
+        assert!(status.access_denied);
+        assert!(
+            status
+                .error
+                .unwrap_or_default()
+                .contains("authtoken.secret")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

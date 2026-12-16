@@ -6,7 +6,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
-#   curl -fsSL ... | bash -s -- --version v0.1.8
+#   curl -fsSL ... | bash -s -- --version v0.1.9
 #   curl -fsSL ... | bash -s -- --gui --no-helper
 #   curl -fsSL ... | bash -s -- --no-gui --helper
 #   ./scripts/install.sh --prefix /usr/local
@@ -20,7 +20,7 @@
 #   --uninstall             remove installed files
 #
 # Environment:
-#   RUNA_VERSION=v0.1.8     same as --version
+#   RUNA_VERSION=v0.1.9     same as --version
 #   PREFIX=$HOME/.local     same as --prefix
 #   RUNA_GUI=ask|yes|no     same as --gui/--no-gui
 #   RUNA_HELPER=ask|yes|no  same as --helper/--no-helper
@@ -45,7 +45,7 @@ Runa installer — CLI is always installed; GUI and network helper are optional.
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
-  curl -fsSL ... | bash -s -- --version v0.1.8
+  curl -fsSL ... | bash -s -- --version v0.1.9
   curl -fsSL ... | bash -s -- --gui --no-helper
   curl -fsSL ... | bash -s -- --no-gui --helper
   ./scripts/install.sh --prefix /usr/local
@@ -190,7 +190,7 @@ verify_asset() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)
-            VERSION="${2:?--version requires a tag, e.g. v0.1.8}"
+            VERSION="${2:?--version requires a tag, e.g. v0.1.9}"
             shift 2
             ;;
         --prefix)

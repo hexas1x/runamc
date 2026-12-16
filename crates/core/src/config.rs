@@ -11,6 +11,101 @@ use crate::paths;
 /// Default offline username when nothing is configured.
 pub const DEFAULT_USER: &str = "Player";
 
+/// How the GUI window is framed. `Auto` resolves from the desktop: Runa's
+/// frameless title bar on Qt (or unknown/wlroots) desktops and the native
+/// window frame on GTK desktops, unless the user picks a mode explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowFrame {
+    #[default]
+    Auto,
+    /// Frameless window; Runa draws its own Qt title bar.
+    #[serde(
+        alias = "none",
+        alias = "frameless",
+        alias = "borderless",
+        alias = "off"
+    )]
+    Qt,
+    /// Native window frame and title bar drawn by the desktop.
+    #[serde(alias = "system", alias = "native", alias = "frame", alias = "on")]
+    Gtk,
+}
+
+impl WindowFrame {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Some(Self::Auto),
+            "qt" | "none" | "off" | "false" | "frameless" | "borderless" => Some(Self::Qt),
+            "gtk" | "system" | "on" | "true" | "native" | "frame" => Some(Self::Gtk),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Qt => "qt",
+            Self::Gtk => "gtk",
+        }
+    }
+
+    /// True when the window should be created without a Qt frame.
+    pub fn frameless(self) -> bool {
+        match self {
+            Self::Qt => true,
+            Self::Gtk => false,
+            Self::Auto => {
+                // Only the desktop environment decides. QT_QPA_PLATFORMTHEME is
+                // ignored on purpose: on Hyprland/sway it is often `gtk3` just
+                // to theme Qt widgets, which says nothing about window frames.
+                if std::env::var_os("KDE_FULL_SESSION").is_some()
+                    || std::env::var_os("KDE_SESSION_VERSION").is_some()
+                {
+                    return true;
+                }
+                if std::env::var_os("GNOME_DESKTOP_SESSION_ID").is_some() {
+                    return false;
+                }
+                let current = std::env::var("XDG_CURRENT_DESKTOP").ok();
+                let session = std::env::var("XDG_SESSION_DESKTOP").ok();
+                let fallback = std::env::var("DESKTOP_SESSION").ok();
+                let names: Vec<&str> =
+                    [current.as_deref(), session.as_deref(), fallback.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                // Only a confirmed GTK desktop asks for the native frame;
+                // Qt desktops and neutral ones (wlroots, tiling WMs) stay frameless.
+                detect_qt_desktop(&names) != Some(false)
+            }
+        }
+    }
+}
+
+/// Classify the desktop (`XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`,
+/// `DESKTOP_SESSION`): `Some(true)` = Qt desktop, `Some(false)` = GTK desktop,
+/// `None` = neutral (Hyprland, sway, tiling WMs, anything unknown).
+fn detect_qt_desktop(names: &[&str]) -> Option<bool> {
+    for name in names {
+        for token in name.to_ascii_lowercase().split([':', ';', ',', ' ', '\t']) {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            match token {
+                "kde" | "plasma" | "lxqt" | "deepin" | "dde" | "ukui" | "cutefish" | "rainbow"
+                | "trinity" => return Some(true),
+                "gnome" | "gnome-classic" | "gnome-flashback" | "ubuntu" | "unity" | "xfce"
+                | "xfce4" | "cinnamon" | "x-cinnamon" | "mate" | "pantheon" | "budgie"
+                | "elementary" | "lxde" | "pop" | "cosmic" => return Some(false),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -28,6 +123,10 @@ pub struct Config {
     pub accent: Option<String>,
     /// UI language: `auto` follows the system locale, or `en` / `ru`.
     pub language: Language,
+    /// Play the short boot animation when the GUI starts.
+    pub splash: bool,
+    /// Window frame mode: `auto`, `none` (frameless) or `system`.
+    pub window_frame: WindowFrame,
     /// Selected ZeroTier network ID (16 hex chars).
     pub zerotier_network: Option<String>,
     /// Default Minecraft TCP port for Runa's firewall rule.
@@ -49,6 +148,8 @@ impl Default for Config {
             snapshots: false,
             accent: None,
             language: Language::Auto,
+            splash: true,
+            window_frame: WindowFrame::Auto,
             zerotier_network: None,
             zerotier_port: crate::net::DEFAULT_MINECRAFT_PORT,
             zerotier_auto_prepare: false,
@@ -118,6 +219,11 @@ impl Config {
                 self.language = Language::parse(value)
                     .ok_or_else(|| anyhow::anyhow!("language must be auto, en or ru"))?;
             }
+            "splash" | "bootAnimation" | "boot_animation" => self.splash = parse_bool(value)?,
+            "windowFrame" | "window_frame" | "frame" => {
+                self.window_frame = WindowFrame::parse(value)
+                    .ok_or_else(|| anyhow::anyhow!("windowFrame must be auto, qt or gtk"))?;
+            }
             "zerotierNetwork" | "zerotier_network" => {
                 self.zerotier_network = if value.trim().is_empty() {
                     None
@@ -161,6 +267,8 @@ impl Config {
             ("snapshots".into(), self.snapshots.to_string()),
             ("accent".into(), self.accent.clone().unwrap_or_default()),
             ("language".into(), self.language.as_str().to_string()),
+            ("splash".into(), self.splash.to_string()),
+            ("windowFrame".into(), self.window_frame.as_str().to_string()),
             (
                 "zerotierNetwork".into(),
                 self.zerotier_network.clone().unwrap_or_default(),
@@ -221,8 +329,13 @@ mod tests {
         config.set("zerotierAutoPrepare", "true").unwrap();
         config.set("accent", "#ABC").unwrap();
         config.set("language", "ru").unwrap();
+        config.set("splash", "false").unwrap();
+        config.set("windowFrame", "none").unwrap();
+        assert_eq!(config.window_frame, WindowFrame::Qt);
+        assert!(config.set("windowFrame", "bogus").is_err());
         assert_eq!(config.user, "Steve");
         assert_eq!(config.language, Language::Ru);
+        assert!(!config.splash);
         assert_eq!(config.memory_mb, 8192);
         assert!(!config.with_assets);
         assert_eq!(config.zerotier_network.as_deref(), Some("8056c2e21c000001"));
@@ -236,6 +349,45 @@ mod tests {
     }
 
     #[test]
+    fn splash_defaults_on_and_round_trips() {
+        let legacy: Config = serde_json::from_str(r#"{"user":"Alex"}"#).unwrap();
+        assert!(legacy.splash);
+        let config = Config {
+            splash: false,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("\"splash\":false"));
+        let parsed: Config = serde_json::from_str(&json).unwrap();
+        assert!(!parsed.splash);
+    }
+
+    #[test]
+    fn window_frame_resolves_from_desktop() {
+        assert_eq!(detect_qt_desktop(&["KDE"]), Some(true));
+        assert_eq!(detect_qt_desktop(&["ubuntu:GNOME"]), Some(false));
+        assert_eq!(
+            detect_qt_desktop(&["Hyprland", "Hyprland", "hyprland-uwsm"]),
+            None
+        );
+        assert_eq!(detect_qt_desktop(&[]), None);
+        assert_eq!(detect_qt_desktop(&["X-Cinnamon"]), Some(false));
+        assert_eq!(detect_qt_desktop(&["LXQt"]), Some(true));
+        assert_eq!(detect_qt_desktop(&["Hyprland", "GNOME"]), Some(false));
+        assert!(WindowFrame::Qt.frameless());
+        assert!(!WindowFrame::Gtk.frameless());
+        let config: Config = serde_json::from_str(r#"{"windowFrame":"gtk"}"#).unwrap();
+        assert_eq!(config.window_frame, WindowFrame::Gtk);
+        // Old keys from earlier builds still load.
+        let old: Config = serde_json::from_str(r#"{"windowFrame":"system"}"#).unwrap();
+        assert_eq!(old.window_frame, WindowFrame::Gtk);
+        assert_eq!(WindowFrame::parse("qt"), Some(WindowFrame::Qt));
+        assert_eq!(WindowFrame::parse("none"), Some(WindowFrame::Qt));
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.window_frame, WindowFrame::Auto);
+    }
+
+    #[test]
     fn default_is_sane() {
         let config = Config::default();
         assert_eq!(config.user, DEFAULT_USER);
@@ -243,6 +395,7 @@ mod tests {
         assert_eq!(config.zerotier_port, 25565);
         assert!(!config.zerotier_auto_prepare);
         assert!(config.zerotier_network.is_none());
+        assert!(config.splash);
         assert!(config.data_root().ends_with("runa"));
         assert!(crate::paths::config_file().ends_with("runa/config.json"));
     }

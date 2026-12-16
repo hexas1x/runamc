@@ -24,6 +24,8 @@ Item {
         ? String(zeroTier.node.nodeId) : ""
     readonly property bool ztAvailable: zeroTier.available === true
     readonly property bool ztOnline: ztAvailable && !!(zeroTier.node && zeroTier.node.online)
+    readonly property bool ztNeedsRoot: zeroTier.needsRoot === true
+        || !!(helperResponse.authtoken && helperResponse.authtoken.readable === false)
 
     readonly property var selectedNetwork: {
         if (!info.selectedNetwork)
@@ -224,7 +226,7 @@ Item {
                         }
                         RBadge {
                             text: root.ztOnline ? "ONLINE" : "OFFLINE"
-                            tone: root.ztOnline ? "ok" : (root.ztAvailable ? "warn" : "danger")
+                            tone: root.ztOnline ? "ok" : (root.ztAvailable || root.ztNeedsRoot ? "warn" : "danger")
                             small: true
                             Layout.alignment: Qt.AlignVCenter
                         }
@@ -285,7 +287,7 @@ Item {
                             width: 9
                             height: 9
                             radius: 5
-                            color: !root.ztAvailable ? Theme.danger
+                            color: !root.ztAvailable && !root.ztNeedsRoot ? Theme.danger
                                 : (root.ztOnline ? Theme.accent : Theme.warning)
                             Behavior on color { ColorAnimation { duration: Theme.durMid } }
                         }
@@ -327,14 +329,14 @@ Item {
                         }
                         RBadge {
                             text: root.ztOnline ? "ONLINE" : "OFFLINE"
-                            tone: root.ztOnline ? "ok" : (root.ztAvailable ? "warn" : "danger")
+                            tone: root.ztOnline ? "ok" : (root.ztAvailable || root.ztNeedsRoot ? "warn" : "danger")
                             small: true
                         }
                     }
 
                     // Error from ZeroTier (ACCESS_DENIED is a warning).
                     Rectangle {
-                        visible: !!root.zeroTier.error
+                        visible: !!root.zeroTier.error && !root.ztNeedsRoot
                         Layout.fillWidth: true
                         Layout.preferredHeight: ztErrorRow.implicitHeight + 20
                         radius: Theme.radiusMd
@@ -367,10 +369,51 @@ Item {
                         }
                     }
 
+                    // Root access needed for authtoken.secret: a notice with a one-time grant action.
+                    Rectangle {
+                        visible: root.ztNeedsRoot
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: ztRootRow.implicitHeight + 20
+                        radius: Theme.radiusMd
+                        color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.24)
+
+                        RowLayout {
+                            id: ztRootRow
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 9
+                            RIcon {
+                                name: "lock"
+                                size: 15
+                                color: Theme.warning
+                                Layout.alignment: Qt.AlignTop
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.zeroTier.needsRoot && root.zeroTier.error
+                                    ? root.zeroTier.error
+                                    : qsTr("Root access is required to read ZeroTier's authtoken.secret. Grant access once — Runa will request administrator rights via polkit.")
+                                color: Theme.warning
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                            }
+                            RButton {
+                                text: qsTr("Grant access")
+                                icon: "lock"
+                                variant: "secondary"
+                                size: "sm"
+                                enabled: root.api ? !root.api.netBusy : false
+                                onClicked: grantAccessDialog.open()
+                            }
+                        }
+                    }
+
                     // ZeroTier not installed at all.
                     Rectangle {
                         visible: !root.ztAvailable && !root.zeroTier.accessDenied
-                            && !root.zeroTier.error
+                            && !root.ztNeedsRoot && !root.zeroTier.error
                         Layout.fillWidth: true
                         Layout.preferredHeight: ztMissingRow.implicitHeight + 20
                         radius: Theme.radiusMd
@@ -606,9 +649,11 @@ Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
                             }
                             Text {
-                                text: root.ztAvailable
-                                    ? qsTr("No networks — join one by ID")
-                                    : qsTr("Install and start ZeroTier One first")
+                                text: root.ztNeedsRoot
+                                    ? qsTr("Grant access to ZeroTier to see networks")
+                                    : (root.ztAvailable
+                                        ? qsTr("No networks — join one by ID")
+                                        : qsTr("Install and start ZeroTier One first"))
                                 color: Theme.muted
                                 font.pixelSize: Theme.fontSm
                             }
@@ -1124,26 +1169,6 @@ Item {
                                 font.pixelSize: Theme.fontSm
                                 wrapMode: Text.Wrap
                             }
-                        }
-                    }
-
-                    // Last backend status line.
-                    RowLayout {
-                        visible: root.api ? root.api.status !== "" : false
-                        Layout.fillWidth: true
-                        spacing: 8
-                        RIcon {
-                            name: "terminal"
-                            size: 13
-                            color: Theme.dim
-                            Layout.alignment: Qt.AlignTop
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.api ? root.api.status : ""
-                            color: Theme.muted
-                            font.pixelSize: Theme.fontSm
-                            wrapMode: Text.Wrap
                         }
                     }
 
@@ -1984,6 +2009,24 @@ Item {
                 return;
             resetConfirmDialog.close();
             root.api.resetNetwork();
+        }
+    }
+
+    // ------------------------------------------- grant ZeroTier token access
+    RDialog {
+        id: grantAccessDialog
+        icon: "lock"
+        title: qsTr("Grant ZeroTier access?")
+        subtitle: qsTr("An administrator password will be requested (pkexec). Runa will grant your user read access to /var/lib/zerotier-one/authtoken.secret with a persistent file ACL (setfacl). Only this file is changed; zerotier-cli will work without root afterwards.")
+        confirmText: qsTr("Grant access")
+        cancelText: qsTr("Cancel")
+        dialogWidth: 520
+
+        onAccepted: {
+            if (!root.api || root.api.netBusy)
+                return;
+            grantAccessDialog.close();
+            root.api.grantNetAccess();
         }
     }
 

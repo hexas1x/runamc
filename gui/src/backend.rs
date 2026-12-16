@@ -6,8 +6,8 @@ use std::pin::Pin;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
-use runa_core::config::Config;
-use runa_core::i18n::{self, Language, tf, tr};
+use runa_core::config::{Config, WindowFrame};
+use runa_core::i18n::{self, tf, tr, Language};
 use runa_core::instance::{Instance, Loader};
 use runa_core::launcher::{LaunchSettings, VersionInfo};
 use runa_core::mods;
@@ -58,6 +58,10 @@ pub mod qobject {
         #[qproperty(QString, language_pref, cxx_name = "languagePref")]
         #[qproperty(QString, start_page, cxx_name = "startPage")]
         #[qproperty(QString, screenshot_path, cxx_name = "screenshotPath")]
+        #[qproperty(i32, screenshot_delay, cxx_name = "screenshotDelay")]
+        #[qproperty(bool, splash_enabled, cxx_name = "splashEnabled")]
+        #[qproperty(QString, window_frame, cxx_name = "windowFrame")]
+        #[qproperty(bool, frameless)]
         #[qproperty(QString, net_json, cxx_name = "netJson")]
         #[qproperty(bool, net_busy, cxx_name = "netBusy")]
         type Backend = super::BackendRust;
@@ -139,6 +143,14 @@ pub mod qobject {
         fn apply_language(self: Pin<&mut Self>, pref: &QString);
 
         #[qinvokable]
+        #[cxx_name = "applySplash"]
+        fn apply_splash(self: Pin<&mut Self>, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "applyWindowFrame"]
+        fn apply_window_frame(self: Pin<&mut Self>, mode: &QString);
+
+        #[qinvokable]
         #[cxx_name = "openDataDir"]
         fn open_data_dir(self: Pin<&mut Self>);
 
@@ -177,6 +189,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "resetNetwork"]
         fn reset_network(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "grantNetAccess"]
+        fn grant_net_access(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "applyZerotierPort"]
@@ -236,6 +252,13 @@ pub struct BackendRust {
     language_pref: QString,
     start_page: QString,
     screenshot_path: QString,
+    screenshot_delay: i32,
+    splash_enabled: bool,
+    window_frame: QString,
+    frameless: bool,
+    /// Dev env overrides (`RUNA_PAGE`, `RUNA_SCREENSHOT`, `RUNA_NO_SPLASH`) own
+    /// the splash; saving settings must not overwrite the stored preference.
+    splash_locked: bool,
     net_json: QString,
     net_busy: bool,
 
@@ -390,6 +413,30 @@ impl Default for BackendRust {
         let accent = config.accent.clone().unwrap_or_default();
         let start_page = std::env::var("RUNA_PAGE").unwrap_or_default();
         let screenshot_path = std::env::var("RUNA_SCREENSHOT").unwrap_or_default();
+        let screenshot_delay = std::env::var("RUNA_SCREENSHOT_AT")
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok())
+            .unwrap_or(1400)
+            .clamp(0, 20_000);
+        // Dev pages/screenshots skip the boot animation so they open on the
+        // requested screen at once; `RUNA_PAGE=splash` forces it for captures.
+        let splash_forced = start_page == "splash";
+        let splash_dev = std::env::var_os("RUNA_PAGE").is_some()
+            || std::env::var_os("RUNA_SCREENSHOT").is_some()
+            || std::env::var_os("RUNA_NO_SPLASH").is_some();
+        let splash_locked = splash_forced || splash_dev;
+        let splash_enabled = splash_forced || (config.splash && !splash_dev);
+        // Window frame: the saved preference, with `RUNA_FRAME=system|none`
+        // as a dev override for screenshots of both layouts.
+        let window_frame = config.window_frame;
+        let mut frameless = window_frame.frameless();
+        if let Ok(frame) = std::env::var("RUNA_FRAME") {
+            match frame.trim().to_ascii_lowercase().as_str() {
+                "gtk" | "system" | "native" => frameless = false,
+                "qt" | "none" | "frameless" => frameless = true,
+                _ => {}
+            }
+        }
         let root_paths = RootPaths::new(root.clone());
         let instances = Instance::list(&root_paths).unwrap_or_default();
         let selected = instances.first().cloned();
@@ -403,6 +450,7 @@ impl Default for BackendRust {
             ),
             None => (String::new(), String::new(), String::new(), String::new()),
         };
+        let resolved_language = i18n::init(config.language);
         let instances_json = instances_json(&instances, &root_paths);
         let zerotier_status = NetStatus::default();
         let helper_report = HelperReport::default();
@@ -420,7 +468,6 @@ impl Default for BackendRust {
             None,
         );
         let config_path = paths::config_file().display().to_string();
-        let resolved_language = i18n::init(config.language);
         let status = if instances.is_empty() {
             tr("Create your first build")
         } else {
@@ -438,7 +485,10 @@ impl Default for BackendRust {
             root_path: QString::from(root.to_string_lossy().as_ref()),
             config_path: QString::from(config_path.as_str()),
             version: QString::from(runa_core::VERSION),
-            scroll: std::env::var("RUNA_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+            scroll: std::env::var("RUNA_SCROLL")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             user_name: QString::from(initial_user.as_str()),
             status: QString::from(status),
             progress_label: QString::from(""),
@@ -465,6 +515,11 @@ impl Default for BackendRust {
             language_pref: QString::from(config.language.as_str()),
             start_page: QString::from(start_page.as_str()),
             screenshot_path: QString::from(screenshot_path.as_str()),
+            screenshot_delay,
+            splash_enabled,
+            window_frame: QString::from(window_frame.as_str()),
+            frameless,
+            splash_locked,
             net_json: QString::from(net_json.as_str()),
             net_busy: false,
             root,
@@ -526,7 +581,8 @@ impl qobject::Backend {
         let name = name.to_string();
         if name.is_empty() {
             self.as_mut().apply_selected(None);
-            self.as_mut().set_status(QString::from(tr("No build selected")));
+            self.as_mut()
+                .set_status(QString::from(tr("No build selected")));
             return;
         }
         let build = {
@@ -776,8 +832,10 @@ impl qobject::Backend {
     pub fn apply_language(mut self: Pin<&mut Self>, pref: &QString) {
         let raw = pref.to_string();
         let Some(language) = Language::parse(&raw) else {
-            self.as_mut()
-                .set_status(QString::from(tf("invalid value for --language: {0}", &[&raw])));
+            self.as_mut().set_status(QString::from(tf(
+                "invalid value for --language: {0}",
+                &[&raw],
+            )));
             return;
         };
         let resolved = i18n::init(language);
@@ -786,9 +844,30 @@ impl qobject::Backend {
             rust.config.language = language;
         }
         self.as_mut().set_language(QString::from(resolved.code()));
-        self.as_mut().set_language_pref(QString::from(language.as_str()));
+        self.as_mut()
+            .set_language_pref(QString::from(language.as_str()));
         self.as_mut().persist();
         crate::boot::set_language(resolved.code());
+        // Re-run diagnostics so stored NetStatus/helper messages use the new language.
+        self.as_mut().refresh_net();
+    }
+
+    pub fn apply_splash(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().set_splash_enabled(on);
+        self.as_mut().persist();
+    }
+
+    pub fn apply_window_frame(mut self: Pin<&mut Self>, mode: &QString) {
+        let raw = mode.to_string();
+        let Some(frame) = WindowFrame::parse(&raw) else {
+            self.as_mut()
+                .set_status(QString::from(tf("invalid window frame: {0}", &[&raw])));
+            return;
+        };
+        self.as_mut()
+            .set_window_frame(QString::from(frame.as_str()));
+        self.as_mut().set_frameless(frame.frameless());
+        self.as_mut().persist();
     }
 
     pub fn open_data_dir(mut self: Pin<&mut Self>) {
@@ -877,8 +956,10 @@ impl qobject::Backend {
                     }));
             }
             Err(error) => {
-                self.as_mut()
-                    .set_status(QString::from(tf("Invalid network ID: {0}", &[&format!("{error:#}")])));
+                self.as_mut().set_status(QString::from(tf(
+                    "Invalid network ID: {0}",
+                    &[&format!("{error:#}")],
+                )));
             }
         }
     }
@@ -890,8 +971,10 @@ impl qobject::Backend {
         let network = match net::normalize_network_id(&id.to_string()) {
             Ok(network) => network,
             Err(error) => {
-                self.as_mut()
-                    .set_status(QString::from(tf("Invalid network ID: {0}", &[&format!("{error:#}")])));
+                self.as_mut().set_status(QString::from(tf(
+                    "Invalid network ID: {0}",
+                    &[&format!("{error:#}")],
+                )));
                 return;
             }
         };
@@ -917,8 +1000,10 @@ impl qobject::Backend {
         let network = match net::normalize_network_id(&id.to_string()) {
             Ok(network) => network,
             Err(error) => {
-                self.as_mut()
-                    .set_status(QString::from(tf("Invalid network ID: {0}", &[&format!("{error:#}")])));
+                self.as_mut().set_status(QString::from(tf(
+                    "Invalid network ID: {0}",
+                    &[&format!("{error:#}")],
+                )));
                 return;
             }
         };
@@ -983,6 +1068,18 @@ impl qobject::Backend {
             .set_status(QString::from(tr("Resetting Runa settings…")));
     }
 
+    pub fn grant_net_access(mut self: Pin<&mut Self>) {
+        if *self.net_busy() {
+            return;
+        }
+        let (rt, tx) = self.as_ref().net_handle();
+        worker::net_action(&rt, tx, NetRequest::GrantAccess);
+        self.as_mut().set_net_busy(true);
+        self.as_mut().set_status(QString::from(tr(
+            "Requesting administrator rights (polkit)…",
+        )));
+    }
+
     pub fn apply_zerotier_port(mut self: Pin<&mut Self>, port: i32) {
         let port = match u16::try_from(port)
             .ok()
@@ -1034,8 +1131,10 @@ impl qobject::Backend {
         {
             Ok(server) => server,
             Err(error) => {
-                self.as_mut()
-                    .set_status(QString::from(tf("Server not saved: {0}", &[&format!("{error:#}")])));
+                self.as_mut().set_status(QString::from(tf(
+                    "Server not saved: {0}",
+                    &[&format!("{error:#}")],
+                )));
                 return;
             }
         };
@@ -1501,6 +1600,11 @@ impl qobject::Backend {
         config.with_assets = *self.with_assets();
         config.snapshots = *self.snapshots();
         config.jobs = (*self.jobs()).clamp(1, 64) as usize;
+        if !self.as_ref().rust().splash_locked {
+            config.splash = *self.splash_enabled();
+        }
+        config.window_frame =
+            WindowFrame::parse(&self.window_frame().to_string()).unwrap_or(WindowFrame::Auto);
 
         if let Err(error) = config.save() {
             eprintln!("runa-gui: cannot save settings: {error}");
@@ -1508,3 +1612,4 @@ impl qobject::Backend {
         self.as_mut().rust_mut().config = config;
     }
 }
+

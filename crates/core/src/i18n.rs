@@ -211,6 +211,9 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "  runa -Zr                         net reset" => {
             "  runa -Zr                         сеть: сбросить"
         }
+        "  runa -Za                         net access (grant authtoken read access)" => {
+            "  runa -Za                         сеть: доступ (выдать чтение authtoken)"
+        }
         // ------------------------------------------------------ clap metadata
         "List Minecraft versions from the official manifest" => {
             "Список версий Minecraft из официального манифеста"
@@ -300,6 +303,9 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Minecraft TCP port" => "TCP-порт Minecraft",
         "Remove Runa's firewall table and restore ZeroTier flags Runa changed" => {
             "Удалить таблицу фаервола Runa и вернуть изменённые флаги ZeroTier"
+        }
+        "Grant the user read access to ZeroTier's authtoken.secret (root, polkit)" => {
+            "Выдать пользователю чтение authtoken.secret ZeroTier (root, polkit)"
         }
         "List installed mod jars" => "Список установленных jar-модов",
         "Search Modrinth for this build's version and loader" => {
@@ -415,6 +421,133 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
             "helper не вернул JSON (код {0}): {1}; stdout: {2}; stderr: {3}"
         }
         "helper failed" => "helper завершился с ошибкой",
+        "sudo/pkexec not found — no way to request root" => {
+            "sudo/pkexec не найден — нет способа запросить root"
+        }
+        "Root access is required for ZeroTier: run `runa net access` (polkit) to grant it once." => {
+            "Для ZeroTier нужны права root: выполните `runa net access` (polkit), чтобы выдать доступ один раз."
+        }
+        "Granting ZeroTier access" => "Выдача доступа ZeroTier",
+        // ---------------------------------------------------- core net diagnostics
+        "ZeroTier check has not run yet" => "Проверка ZeroTier ещё не выполнялась",
+        "ZeroTier is not installed: `zerotier-cli` not found in PATH" => {
+            "ZeroTier не установлен: `zerotier-cli` не найден в PATH"
+        }
+        "Failed to run {0}: {1}" => "Не удалось запустить {0}: {1}",
+        "Root access is required to read ZeroTier's authtoken.secret. Grant access once — Runa will request administrator rights via polkit." => {
+            "Для чтения authtoken.secret ZeroTier нужны права root. Выдайте доступ один раз — Runa запросит права администратора через polkit."
+        }
+        "No access to ZeroTier CLI. Run as a user with access to zerotier-one (zerotier group) or use the helper." => {
+            "Нет доступа к ZeroTier CLI. Запускайте от пользователя с доступом к zerotier-one (группа zerotier) или используйте helper."
+        }
+        "ZeroTier service is not running or unavailable (zerotier-one)." => {
+            "Сервис ZeroTier не запущен или недоступен (zerotier-one)."
+        }
+        "zerotier-cli info exited with {0}" => "zerotier-cli info завершился с {0}",
+        "ZeroTier CLI error: {0}" => "Ошибка ZeroTier CLI: {0}",
+        "Failed to parse ZeroTier response: {0}" => "Не удалось разобрать ответ ZeroTier: {0}",
+        "Failed to parse the ZeroTier network list: {0}" => {
+            "Не удалось разобрать список сетей ZeroTier: {0}"
+        }
+        "No access to the ZeroTier network list (zerotier group or rights required)." => {
+            "Нет доступа к списку сетей ZeroTier (нужны права/группа zerotier)."
+        }
+        "ZeroTier network list error: {0}" => "Ошибка списка сетей ZeroTier: {0}",
+        "Failed to run listnetworks: {0}" => "Не удалось запустить listnetworks: {0}",
+        "helper exited with {0}" => "helper завершился с {0}",
+        "Invalid helper response: {0}{1}" => "Некорректный ответ helper: {0}{1}",
+        "Failed to run helper: {0}" => "Не удалось запустить helper: {0}",
+        // ---------------------------------------------------- net helper messages
+        "ZeroTier CLI: no access to the service (helper/polkit rights required)" => {
+            "ZeroTier CLI: нет доступа к сервису (нужны права helper/polkit)"
+        }
+        "zerotier-cli exited with an error" => "zerotier-cli завершился с ошибкой",
+        "failed to run zerotier-cli: {0}" => "не удалось запустить zerotier-cli: {0}",
+        "network list parse error: {0}" => "разбор сетей: {0}",
+        "Network {0} is public (PUBLIC). Runa does not configure public networks automatically: make it private in ZeroTier Central ({1})." => {
+            "Сеть {0} публичная (PUBLIC). Runa не настраивает публичные сети автоматически: сделайте её приватной в ZeroTier Central ({1})."
+        }
+        "Network {0} is waiting for authorisation (ACCESS_DENIED). The network owner must allow this PC's node ID in ZeroTier Central." => {
+            "Сеть {0} ожидает авторизации (ACCESS_DENIED). Владелец сети должен разрешить node ID этого ПК в ZeroTier Central."
+        }
+        "Network {0} is not ready: status {1}" => "Сеть {0} не готова: статус {1}",
+        "Network {0} is not private (type {1})" => "Сеть {0} не является приватной (тип {1})",
+        "Network {0} has no ZeroTier IP assigned yet" => "Сети {0} ещё не назначен ZeroTier IP",
+        "The network has no zt* interface" => "У сети нет интерфейса zt*",
+        "Invalid interface name from zerotier-cli: {0}" => {
+            "Некорректное имя интерфейса от zerotier-cli: {0}"
+        }
+        "Install the nftables package and apply the rules manually:" => {
+            "Установите пакет nftables и примените правила вручную:"
+        }
+        "failed to run nft: {0}" => "не удалось запустить nft: {0}",
+        "failed to pass nft rules: {0}" => "не удалось передать правила nft: {0}",
+        "error waiting for nft: {0}" => "ошибка ожидания nft: {0}",
+        "nft exited with {0}" => "nft завершился с {0}",
+        "failed to check the runa_net table: {0}" => "не удалось проверить таблицу runa_net: {0}",
+        "nft delete table: {0}" => "nft delete table: {0}",
+        "helper state file is corrupted ({0}); run reset or delete {1}" => {
+            "файл состояния helper повреждён ({0}); выполните reset или удалите {1}"
+        }
+        "Failed to read helper state: {0}" => "Не удалось прочитать состояние helper: {0}",
+        "nft not found" => "nft не найден",
+        "Join request for network {0} sent" => "Запрос на подключение к сети {0} отправлен",
+        "Network {0} not found in ZeroTier — join it first" => {
+            "Сеть {0} не найдена в ZeroTier — сначала подключитесь к ней"
+        }
+        "ZeroTier did not apply allowDefault=0/allowGlobal=0" => {
+            "ZeroTier не применил allowDefault=0/allowGlobal=0"
+        }
+        "nftables (nft) is not installed — Runa rules were not applied" => {
+            "nftables (nft) не установлен — правила Runa не применены"
+        }
+        "Failed to apply nftables rules: {0}" => "Не удалось применить правила nftables: {0}",
+        "Failed to save helper state: {0}" => "Не удалось сохранить состояние helper: {0}",
+        "Network {0} is prepared: TCP {1} is open only on {2}" => {
+            "Сеть {0} подготовлена: TCP {1} открыт только на {2}"
+        }
+        "The network is not prepared yet — run prepare first" => {
+            "Сеть ещё не подготовлена — сначала выполните prepare"
+        }
+        "Network {0} is no longer joined" => "Сеть {0} больше не подключена",
+        "nftables (nft) is not installed" => "nftables (nft) не установлен",
+        "Failed to update the nftables port: {0}" => "Не удалось обновить порт в nftables: {0}",
+        "Runa rule updated: TCP {0} on {1}" => "Правило Runa обновлено: TCP {0} на {1}",
+        "nft not found — delete the inet runa_net table manually" => {
+            "nft не найден — таблицу inet runa_net удалите вручную"
+        }
+        "zerotier-cli not found — failed to restore allowDefault/allowGlobal" => {
+            "zerotier-cli не найден — не удалось вернуть allowDefault/allowGlobal"
+        }
+        "Reset was incomplete: {0}" => "Сброс выполнен не полностью: {0}",
+        "failed to delete {0}: {1}" => "не удалось удалить {0}: {1}",
+        "Runa settings reset: the inet runa_net table is removed and ZeroTier flags are restored" => {
+            "Настройки Runa сброшены: таблица inet runa_net удалена, флаги ZeroTier восстановлены"
+        }
+        "Root privileges are required to grant ZeroTier access" => {
+            "Для выдачи доступа ZeroTier нужны права root"
+        }
+        "Cannot determine which user to grant access to (PKEXEC_UID/SUDO_UID missing)" => {
+            "Не удалось определить пользователя для выдачи доступа (нет PKEXEC_UID/SUDO_UID)"
+        }
+        "Refusing to grant ZeroTier access to root" => {
+            "Отказ выдавать доступ ZeroTier пользователю root"
+        }
+        "ZeroTier authtoken not found: {0}" => "authtoken ZeroTier не найден: {0}",
+        "setfacl (acl package) is not installed" => "setfacl (пакет acl) не установлен",
+        "Install the acl package, then run: sudo setfacl -m u:<uid>:r /var/lib/zerotier-one/authtoken.secret" => {
+            "Установите пакет acl, затем выполните: sudo setfacl -m u:<uid>:r /var/lib/zerotier-one/authtoken.secret"
+        }
+        "failed to run setfacl: {0}" => "не удалось запустить setfacl: {0}",
+        "setfacl failed: {0}" => "setfacl завершился с ошибкой: {0}",
+        "Read access to {0} granted for user {1}. zerotier-cli now works without root." => {
+            "Чтение {0} разрешено пользователю {1}. Теперь zerotier-cli работает без root."
+        }
+        "Requesting administrator rights (polkit)…" => "Запрос прав администратора (polkit)…",
+        "Administrator authorisation was cancelled" => "Авторизация администратора отменена",
+        "Administrator authorisation was cancelled or failed: {0}" => {
+            "Авторизация администратора отменена или не удалась: {0}"
+        }
         // -------------------------------------------------- GUI backend/worker
         "Create your first build" => "Создайте первую сборку",
         "Select a build or launch it" => "Выберите сборку или запустите её",

@@ -586,6 +586,26 @@
         <source>Auto-update is enabled: after confirmation Runa will remember permission for this game session.</source>
         <translation>Автообновление включено: после подтверждения Runa запомнит разрешение на эту игровую сессию.</translation>
     </message>
+    <message>
+        <source>Root access is required to read ZeroTier&apos;s authtoken.secret. Grant access once — Runa will request administrator rights via polkit.</source>
+        <translation>Для чтения authtoken.secret ZeroTier нужны права root. Выдайте доступ один раз — Runa запросит права администратора через polkit.</translation>
+    </message>
+    <message>
+        <source>Grant access</source>
+        <translation>Выдать доступ</translation>
+    </message>
+    <message>
+        <source>Grant access to ZeroTier to see networks</source>
+        <translation>Выдайте доступ ZeroTier, чтобы увидеть сети</translation>
+    </message>
+    <message>
+        <source>Grant ZeroTier access?</source>
+        <translation>Выдать доступ ZeroTier?</translation>
+    </message>
+    <message>
+        <source>An administrator password will be requested (pkexec). Runa will grant your user read access to /var/lib/zerotier-one/authtoken.secret with a persistent file ACL (setfacl). Only this file is changed; zerotier-cli will work without root afterwards.</source>
+        <translation>Будет запрошен пароль администратора (pkexec). Runa выдаст вашему пользователю чтение /var/lib/zerotier-one/authtoken.secret через постоянный ACL файла (setfacl). Меняется только этот файл; после этого zerotier-cli работает без root.</translation>
+    </message>
 </context>
 <context>
     <name>HomePage</name>
@@ -1283,6 +1303,49 @@ Select several mods and install them at once.</source>
         <location filename="../qml/SettingsPage.qml" line="552"/>
         <source>Config</source>
         <translation>Конфиг</translation>
+    </message>
+    <message>
+        <source>Boot animation</source>
+        <translation>Анимация запуска</translation>
+    </message>
+    <message>
+        <source>Short animated start-up. Turn it off to open the lobby instantly.</source>
+        <translation>Короткий анимированный старт. Отключите, чтобы лобби открывалось сразу.</translation>
+    </message>
+    <message>
+        <source>Boot animation on</source>
+        <translation>Анимация запуска включена</translation>
+    </message>
+    <message>
+        <source>Boot animation off</source>
+        <translation>Анимация запуска выключена</translation>
+    </message>
+    <message>
+        <source>Window frame</source>
+        <translation>Рамка окна</translation>
+    </message>
+    <message>
+        <source>Qt: frameless window with Runa's own title bar. GTK: native window frame.</source>
+        <translation>Qt: окно без рамки со своим титлбаром Runa. GTK: системная рамка окна.</translation>
+    </message>
+    <message>
+        <source>Window frame: auto</source>
+        <translation>Рамка окна: авто</translation>
+    </message>
+    <message>
+        <source>Window frame: Qt</source>
+        <translation>Рамка окна: Qt</translation>
+    </message>
+    <message>
+        <source>Window frame: GTK</source>
+        <translation>Рамка окна: GTK</translation>
+    </message>
+</context>
+<context>
+    <name>RSplash</name>
+    <message>
+        <source>OFFLINE MINECRAFT LAUNCHER</source>
+        <translation>ОФФЛАЙН-ЛАУНЧЕР MINECRAFT</translation>
     </message>
 </context>
 </TS>

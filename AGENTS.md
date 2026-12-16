@@ -66,7 +66,7 @@ runa/
 │   │   └── src/main.rs     # clap-каркас, подкоманда info
 │   └── net-helper/         # [x] привилегированный helper (pkexec)
 │       ├── Cargo.toml
-│       └── src/main.rs     # status/join/prepare/update-port/reset + nftables/откат
+│       └── src/main.rs     # status/join/prepare/update-port/reset/grant-access + nftables/откат
 ├── gui/                    # опциональный GUI (не член workspace, свой Cargo.lock)
 │   ├── Cargo.toml          # cxx-qt 0.10 + Qt 6, path-dep на runa-core
 │   ├── build.rs            # QmlModule "Runa": список всех qml-файлов + backend.rs,
@@ -79,9 +79,11 @@ runa/
 │   │   ├── LibraryPage.qml # сетка сборок, поиск, тулбар выбранной сборки
 │   │   ├── ModsPage.qml    # Modrinth: поиск/установка/удаление (см. §15)
 │   │   ├── FriendsPage.qml # ZeroTier-вкладка (2048 строк логики + новый UI)
-│   │   ├── SettingsPage.qml# профиль, память, потоки, окно, загрузки, акцент
+│   │   ├── SettingsPage.qml# профиль, память, потоки, окно, загрузки, акцент,
+│   │   │                   # переключатель анимации запуска
 │   │   ├── RButton/RIconButton/RTextField/RSwitch/RSlider/RCard/RBadge,
 │   │   ├── RProgressBar/RSpinner/RSelect/RSegmented/RDialog/RToast,
+│   │   ├── RSplash.qml     # анимация запуска «Ignition» (~2.5 с, нативно QML)
 │   │   ├── RIcon.qml       # векторные иконки (Shape + PathSvg, 24×24)
 │   │   ├── RNavItem.qml, RBuildCard.qml, RAmbient.qml
 │   │   └── fonts/Manrope.ttf + OFL.txt
@@ -128,7 +130,7 @@ pacman-style синтаксис: `-I` help (алиас `info`), `-V[solj]` versi
 (`-Cs` set, `-Cp` path), `-B` сборки (`-Bl[j]` list, `-Bn`, `-Bi[j]`,
 `-Br[y]`, `-Bp[dn]`, `-Bm...` mods), `-Z` ZeroTier (`-Zs[j]` status,
 `-Zj <network>` join, `-Zp [-n <id>] [-p <port>]` prepare,
-`-Zu -p <port>` update-port, `-Zr` reset). Короткие флаги значений: `-r` root,
+`-Zu -p <port>` update-port, `-Zr` reset, `-Za` access). Короткие флаги значений: `-r` root,
 `-p` jobs, `-u` user, `-v` версия сборки, `-l` loader/limit. Полный
 канонический синтаксис сохранён: `runa info` (алиас `runa help`), `runa versions [--snapshots] [--old] [--latest] [--json]`,
 `runa inspect <version> [--json]`, `runa install <version> [--root DIR]
@@ -139,7 +141,8 @@ pacman-style синтаксис: `-I` help (алиас `info`), `-V[solj]` versi
 
 **Конфиг (общий для CLI и GUI):** `$XDG_CONFIG_HOME/runa/config.json`
 (`~/.config/runa/config.json`), ключи `root, user, memoryMb, width, height,
-jobs, withAssets, snapshots, accent, language (auto|en|ru), zerotierNetwork, zerotierPort,
+jobs, withAssets, snapshots, accent, language (auto|en|ru), splash (bool, анимация
+запуска GUI), windowFrame (auto|qt|gtk, рамка окна GUI), zerotierNetwork, zerotierPort,
 zerotierAutoPrepare`. CLI: `runa config [--json]`,
 `runa config set <key> <value>`, `runa config path`. `--root`/`--user` у
 команд — разовые переопределения конфига.
@@ -285,11 +288,43 @@ QT_QPA_PLATFORM=offscreen RUNA_PAGE=settings RUNA_SCROLL=560 \
   RUNA_SCREENSHOT=/tmp/runa-settings.png ./dist/runa-gui
 ```
 
-`RUNA_PAGE`: `home|library|mods|mods-installed|friends|settings|create|log|remove|toast`; `RUNA_SCROLL` —
-стартовый `contentY` (страницы на Flickable), `RUNA_SCREENSHOT` — путь PNG.
+`RUNA_PAGE`: `home|library|mods|mods-installed|friends|settings|create|log|remove|toast|splash`; `RUNA_SCROLL` —
+стартовый `contentY` (страницы на Flickable), `RUNA_SCREENSHOT` — путь PNG,
+`RUNA_SCREENSHOT_AT` — задержка снимка в мс (по умолчанию 1400).
 `RUNA_PAGE=create` открывает диалог создания сборки. При ошибках QML запускать с
 `QT_FORCE_STDERR_LOGGING=1` (без него предупреждения движка могут не попасть в
 stderr).
+
+**Анимация запуска (`RSplash.qml`):** ~2.5 с, только нативные Qt Quick элементы
+(Shape-градиенты, Rectangle, Text, анимации transform/opacity; без видео и
+растровых кадров). Холст прозрачный — под ним уже `RAmbient`, поэтому выход это
+кросс-диссолв, а не склейка. Таймлайн: 0.1–1.3 с кольца/плитка/блик, 0.7–1.5 с
+буквы RUNA + линия, 1.95 с `reveal()` (shell въезжает: титлбар/сайдбар/контент
+со стаггером), 2.5 с `done()` → Loader уничтожает сплэш. Клик/клавиша после
+0.42 с ускоряет выход. Отключается ключом `splash` (галочка в
+«Настройки → Внешний вид»). Dev-переменные: `RUNA_PAGE=splash` форсирует показ
+(для скриншотов), `RUNA_NO_SPLASH=1` отключает; `RUNA_PAGE`/`RUNA_SCREENSHOT`
+без `splash` сами пропускают анимацию, чтобы страницы открывались сразу.
+`bootSplash` в `Main.qml` — снимок настройки на старте (переключение в
+настройках не перезапускает анимацию).
+
+**Рамка окна (`windowFrame`, «Настройки → Внешний вид»):** `auto|qt|gtk`
+(старые `none`/`system` грузятся как алиасы).
+`qt` — без рамки (`FramelessWindowHint`), кастомный титлбар Runa + скруглённые
+врезные панели сайдбара и контента (отступы 12 px от краёв окна, радиус
+`Theme.radiusLg`, общий фон-панель);
+`gtk` — нативная рамка/заголовок ОС (титлбар Runa скрыт, `height: 0`, панели
+без скруглений и отступов, вплотную к краям);
+`auto` (по умолчанию) — определяется в `config::WindowFrame::frameless()`
+только по DE: `XDG_CURRENT_DESKTOP`/`XDG_SESSION_DESKTOP`/`DESKTOP_SESSION`
+(KDE/Plasma/LXQt/Deepin/UKUI… → Qt; GNOME/XFCE/Cinnamon/MATE/Pantheon… → GTK).
+Qt или неизвестное окружение (Hyprland, sway) → без рамки; подтверждённый GTK →
+системная рамка. `QT_QPA_PLATFORMTHEME` НЕ учитывается: на Hyprland/uwsm он
+часто `gtk3`/`qt6ct` просто для темы виджетов (иначе Auto включал рамку на
+Hyprland). Переключение применяется на лету
+(`Window.flags` в `Main.qml` + `reassertVisibility()`), сохраняется в конфиг.
+Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим для скриншотов.
+Рамку/обводку композитора Runa не трогает (никаких `hyprctl`-правил).
 
 ## 10. Roadmap
 
@@ -390,6 +425,12 @@ stderr).
   `import Runa 1.0`, иначе QML-singleton `Theme` не виден (`Theme is not defined`).
 - `ShapePath` в Qt 6.12: свойства `capStyle`/`joinStyle` (НЕ
   `strokeCapStyle`/`strokeJoinStyle` — таких свойств нет).
+- `ShapePath` без `strokeColor`/`strokeWidth` рисует белую обводку 1px по
+  контуру (у `PathRectangle` — рамка вокруг glow); для заливок задавать
+  `strokeWidth: 0; strokeColor: "transparent"`.
+- `RadialGradient` в `ShapePath.fillGradient`: обязательно задавать и
+  `centerX/Y`, и `focalX/Y` — без focal центр градиента уезжает в (0,0) Shape
+  (в `RAmbient` focal задан).
 - `grabToImage` у `ApplicationWindow.contentItem` падает с «item has no QML
   engine»; для скриншотов снимать `stage` (Item с фоном+shell), что и делает
   `RUNA_SCREENSHOT`.
@@ -398,6 +439,11 @@ stderr).
   задавать.
 - Tauri не используем: на Linux тянет webkit2gtk (сотни МБ). cxx-qt/QML
   линкует Qt6, который уже есть, и рендерит нативно.
+- `runa-core::net` сообщения — только через `i18n::{tr,tf}` (английский ключ →
+  русский в `i18n.rs`); в `net.rs`/helper нельзя хардкодить русский текст, иначе
+  при смене языка в настройках тексты останутся на старом языке. После
+  `apply_language` GUI заново запускает `refresh_net`, чтобы пересобрать
+  `NetStatus`/`HelperReport` на новом языке.
 - M6 helper: без `zerotier-cli`/`nft`/установленного helper статус должен
   показывать понятную ошибку, а не падать; реальные `pkexec`/nftables-проверки
   возможны только в VM с root и ZeroTier. `reset` удаляет только таблицу
@@ -467,7 +513,7 @@ stderr).
   D-Bus-сервис с собственным polkit-action `io.github.hexas1x.runamc.network`.
 - `gui/src/backend.rs`/`worker.rs` — асинхронный статус, prepare/reset,
   QObject-свойства; `gui/qml/FriendsPage.qml` — вкладка «Друзья».
-- CLI: `runa net status|join|prepare|update-port|reset` для отладки; GUI не
+- CLI: `runa net status|join|prepare|update-port|reset|access` для отладки; GUI не
   зависит от CLI-вывода и вызывает helper напрямую через `pkexec`.
   `net status` при недоступном без root nftables повторяет helper `status`
   через `sudo`/`pkexec`, чтобы показать реальную таблицу; `--json` не
@@ -498,6 +544,14 @@ stderr).
   `allowDefault` и `allowGlobal`, применить правила фаервола.
 - `update-port --port <port>` — обновить порт Minecraft без пересоздания сети.
 - `reset` — удалить таблицу Runa и вернуть настройки, которые меняла Runa.
+- `grant-access` — выдать вызывающему пользователю (PKEXEC_UID/SUDO_UID)
+  постоянное чтение `/var/lib/zerotier-one/authtoken.secret` через
+  `setfacl -m u:<uid>:r` (и `x` на каталог, если нужно). Требует root
+  (pkexec); uid 0 отклоняется; при отсутствии setfacl — понятная ошибка/manual.
+- `status` также сообщает `authtoken: {path, readable}`; при нечитаемом
+  authtoken `runa-core::net` ставит `needsRoot: true` и не считает это
+  ошибкой: GUI показывает уведомление с кнопкой «Grant access» (диалог
+  подтверждения + pkexec), CLI — подсказку `runa net access`.
 - Проверки helper: network ID — 16 hex; порт — 1..65535; интерфейс брать
   только из `zerotier-cli`; не принимать произвольные пути/команды.
 - Изменения атомарные; при ошибке — откат. Действия писать в journald/stdout
@@ -570,9 +624,12 @@ stderr).
   `parse_info`, `parse_networks`, `parse_lan_port`, `SavedServer`,
   `load_servers`/`save_servers`); системные тесты без ZeroTier/root не
   запускаются, парсеры покрыты unit-тестами;
-- helper — `crates/net-helper/src/main.rs`, строгие подкоманды clap,
-  валидация network ID/порта/интерфейса, nft-таблица `inet runa_net`,
-  откат при ошибке, unit-тесты с поддельными `zerotier-cli`/`nft`;
+- helper — `crates/net-helper/src/main.rs`, строгие подкоманды clap
+  (`status`, `join`, `prepare`, `update-port`, `reset`, `grant-access`),
+  глобальный `--lang auto|en|ru` (сообщения helper через `runa_core::i18n`,
+  worker/CLI/core передают активный язык), валидация network ID/порта/интерфейса,
+  nft-таблица `inet runa_net`, откат при ошибке, ACL-доступ к authtoken,
+  unit-тесты с поддельными `zerotier-cli`/`nft`;
 - CLI — блок `Command::Net` в `crates/cli/src/main.rs`;
 - GUI — `gui/src/backend.rs` (свойство `netJson`, invokables, tail лога для
   Open to LAN), `gui/src/worker.rs` (`NetRequest`/`net_action`), вкладка
@@ -636,7 +693,7 @@ stderr).
 - **Не нарушать правила `cxx-qt` из раздела 11:** не называть методы `setX` (конфликт с сеттерами `#[qproperty]`) и избегать самопривязок в делегатах (`installed: installed`).
 - **Не менять систему сборки:** GUI собирается строго через `cargo` + `gui/build.rs` (`cxx-qt-build`), без CMake и `.pro`-файлов.
 
-### Статус ремейка (GUI 0.1.8, зима 2026)
+### Статус ремейка (GUI 0.1.9, зима 2026)
 
 Сделано (проверено скриншотами `RUNA_SCREENSHOT` на offscreen и живым
 запуском под Hyprland/Wayland):
@@ -681,7 +738,14 @@ stderr).
   `lrelease6` и встраивается в qrc). `SettingsPage` содержит панель «Язык»
   (`Auto`/`English`/`Русский`, `Backend.applyLanguage` → `runa_set_language` +
   `QQmlEngine::retranslate()`).
-- **Отладка**: `RUNA_PAGE`, `RUNA_SCROLL`, `RUNA_SCREENSHOT` (см. §9).
+- **Анимация запуска**: `RSplash.qml` — «Ignition», ~2.5 с нативных анимаций
+  (bloom, кольца с орбитальной дугой, плитка-монограмма с бликом, побуквенное
+  появление RUNA, линия, тег-line, сканирующая полоска, heartbeat), затем
+  кросс-диссолв в shell со стаггером (титлбар/сайдбар/контент). Отключается в
+  «Настройки → Внешний вид → Анимация запуска» (`splash` в конфиге). Клик/клавиша
+  ускоряет выход; `RUNA_PAGE=splash` + `RUNA_SCREENSHOT_AT` — отладка кадров.
+- **Отладка**: `RUNA_PAGE`, `RUNA_SCROLL`, `RUNA_SCREENSHOT`,
+  `RUNA_SCREENSHOT_AT`, `RUNA_NO_SPLASH` (см. §9).
 
 Осталось по M7:
 

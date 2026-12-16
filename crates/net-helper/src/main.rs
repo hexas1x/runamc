@@ -11,10 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use runa_core::i18n::{self, Language, tf, tr};
 use runa_core::net::{
-    CENTRAL_URL, HelperResponse, HelperState, NET_STATE_PATH, NetworkInfo, NftStatus,
-    find_executable, find_zerotier_cli, normalize_network_id, parse_networks, parse_port,
-    validate_interface,
+    AuthtokenStatus, CENTRAL_URL, HelperResponse, HelperState, NET_STATE_PATH, NetworkInfo,
+    NftStatus, ZEROTIER_AUTHTOKEN_PATH, find_executable, find_zerotier_cli, normalize_network_id,
+    parse_networks, parse_port, validate_interface,
 };
 
 const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +28,9 @@ const NFT_TABLE: &str = "inet runa_net";
     about = "Privileged network helper for Runa (ZeroTier + nftables)"
 )]
 struct Cli {
+    /// UI language for helper messages (auto|en|ru)
+    #[arg(long, global = true, value_name = "LANG")]
+    lang: Option<String>,
     #[command(subcommand)]
     command: CommandArg,
 }
@@ -54,6 +58,12 @@ enum CommandArg {
     },
     /// Remove Runa's nftables table and restore only ZeroTier settings Runa changed
     Reset,
+    /// Grant the invoking user read access to ZeroTier's authtoken.secret via ACL
+    GrantAccess {
+        /// Target user id (defaults to PKEXEC_UID / SUDO_UID)
+        #[arg(long)]
+        uid: Option<u32>,
+    },
 }
 
 #[derive(Debug)]
@@ -107,7 +117,7 @@ fn discover_tools() -> Tools {
 fn zerotier_missing() -> Failure {
     Failure::code(
         "zerotier_missing",
-        "ZeroTier не установлен: `zerotier-cli` не найден в PATH",
+        tr("ZeroTier is not installed: `zerotier-cli` not found in PATH"),
     )
 }
 
@@ -117,6 +127,12 @@ fn log(message: &str) {
 
 fn main() {
     let cli = Cli::parse();
+    let language = cli
+        .lang
+        .as_deref()
+        .and_then(Language::parse)
+        .unwrap_or(Language::Auto);
+    i18n::init(language);
     let state_path = PathBuf::from(NET_STATE_PATH);
     let response = match dispatch(cli.command, &state_path) {
         Ok(response) => response,
@@ -152,6 +168,7 @@ fn dispatch(
         CommandArg::Prepare { network, port } => prepare_impl(&tools, state_path, &network, &port),
         CommandArg::UpdatePort { port } => update_port_impl(&tools, state_path, &port),
         CommandArg::Reset => reset_impl(&tools, state_path),
+        CommandArg::GrantAccess { uid } => grant_access_impl(uid),
     }
 }
 
@@ -161,19 +178,27 @@ fn dispatch(
 
 fn classify_cli_error(text: String) -> Failure {
     let lower = text.to_lowercase();
+    if lower.contains("authtoken.secret") {
+        return Failure::code(
+            "needs_root",
+            tr(
+                "Root access is required to read ZeroTier's authtoken.secret. Grant access once — Runa will request administrator rights via polkit.",
+            ),
+        );
+    }
     if lower.contains("access denied")
         || lower.contains("permission denied")
         || lower.contains("operation not permitted")
     {
         return Failure::code(
             "access_denied",
-            "ZeroTier CLI: нет доступа к сервису (нужны права helper/polkit)",
+            tr("ZeroTier CLI: no access to the service (helper/polkit rights required)"),
         );
     }
     Failure::new(if text.is_empty() {
-        "zerotier-cli завершился с ошибкой".to_string()
+        tr("zerotier-cli exited with an error").to_string()
     } else {
-        format!("Ошибка ZeroTier CLI: {text}")
+        tf("ZeroTier CLI error: {0}", &[&text])
     })
 }
 
@@ -181,7 +206,7 @@ fn run_cli(cli: &Path, args: &[String]) -> std::result::Result<String, Failure> 
     let output = Command::new(cli)
         .args(args)
         .output()
-        .map_err(|error| Failure::new(format!("не удалось запустить zerotier-cli: {error}")))?;
+        .map_err(|error| Failure::new(tf("failed to run zerotier-cli: {0}", &[&error])))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -194,7 +219,12 @@ fn run_cli(cli: &Path, args: &[String]) -> std::result::Result<String, Failure> 
 fn list_networks(cli: &Path) -> std::result::Result<Vec<NetworkInfo>, Failure> {
     let args = vec!["listnetworks".to_string(), "-j".to_string()];
     let text = run_cli(cli, &args)?;
-    parse_networks(&text).map_err(|error| Failure::new(format!("разбор сетей: {error:#}")))
+    parse_networks(&text).map_err(|error| {
+        Failure::new(tf(
+            "network list parse error: {0}",
+            &[&format!("{error:#}")],
+        ))
+    })
 }
 
 fn zt_set_flags(
@@ -216,52 +246,59 @@ fn validate_ready(network: &NetworkInfo) -> std::result::Result<(), Failure> {
     if network.is_public() {
         return Err(Failure::code(
             "public_network",
-            format!(
-                "Сеть {} публичная (PUBLIC). Runa не настраивает публичные сети \
-                 автоматически: сделайте её приватной в ZeroTier Central ({CENTRAL_URL}).",
-                network.id
+            tf(
+                "Network {0} is public (PUBLIC). Runa does not configure public networks automatically: make it private in ZeroTier Central ({1}).",
+                &[&network.id, &CENTRAL_URL],
             ),
         ));
     }
     if network.is_access_denied() {
         return Err(Failure::code(
             "access_denied",
-            format!(
-                "Сеть {} ожидает авторизации (ACCESS_DENIED). Владелец сети должен \
-                 разрешить node ID этого ПК в ZeroTier Central.",
-                network.id
+            tf(
+                "Network {0} is waiting for authorisation (ACCESS_DENIED). The network owner must allow this PC's node ID in ZeroTier Central.",
+                &[&network.id],
             ),
         ));
     }
     if !network.is_ok() {
         return Err(Failure::code(
             "network_not_ready",
-            format!("Сеть {} не готова: статус {}", network.id, network.status),
+            tf(
+                "Network {0} is not ready: status {1}",
+                &[&network.id, &network.status],
+            ),
         ));
     }
     if !network.is_private() {
         return Err(Failure::code(
             "network_not_private",
-            format!(
-                "Сеть {} не является приватной (тип {})",
-                network.id, network.kind
+            tf(
+                "Network {0} is not private (type {1})",
+                &[&network.id, &network.kind],
             ),
         ));
     }
     if network.primary_address().is_none() {
         return Err(Failure::code(
             "no_ip",
-            format!("Сети {} ещё не назначен ZeroTier IP", network.id),
+            tf(
+                "Network {0} has no ZeroTier IP assigned yet",
+                &[&network.id],
+            ),
         ));
     }
     let iface = network
         .interface
         .as_deref()
-        .ok_or_else(|| Failure::code("no_interface", "У сети нет интерфейса zt*"))?;
+        .ok_or_else(|| Failure::code("no_interface", tr("The network has no zt* interface")))?;
     validate_interface(iface).map_err(|error| {
         Failure::code(
             "bad_interface",
-            format!("Некорректное имя интерфейса от zerotier-cli: {error:#}"),
+            tf(
+                "Invalid interface name from zerotier-cli: {0}",
+                &[&format!("{error:#}")],
+            ),
         )
     })
 }
@@ -317,8 +354,8 @@ fn nft_script(iface: &str, port: u16) -> String {
 
 fn manual_instructions(iface: &str, port: u16) -> String {
     format!(
-        "Установите пакет nftables и примените правила вручную:\n\
-         sudo nft -f - <<'EOF'\n{}EOF",
+        "{}\nsudo nft -f - <<'EOF'\n{}EOF",
+        tr("Install the nftables package and apply the rules manually:"),
         nft_script(iface, port)
     )
 }
@@ -330,21 +367,21 @@ fn nft_apply(nft: &Path, script: &str) -> std::result::Result<(), Failure> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| Failure::new(format!("не удалось запустить nft: {error}")))?;
+        .map_err(|error| Failure::new(tf("failed to run nft: {0}", &[&error])))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(script.as_bytes())
-            .map_err(|error| Failure::new(format!("не удалось передать правила nft: {error}")))?;
+            .map_err(|error| Failure::new(tf("failed to pass nft rules: {0}", &[&error])))?;
     }
     let output = child
         .wait_with_output()
-        .map_err(|error| Failure::new(format!("ошибка ожидания nft: {error}")))?;
+        .map_err(|error| Failure::new(tf("error waiting for nft: {0}", &[&error])))?;
     if output.status.success() {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     Err(Failure::new(if stderr.is_empty() {
-        format!("nft завершился с {}", output.status)
+        tf("nft exited with {0}", &[&output.status])
     } else {
         format!("nft: {stderr}")
     }))
@@ -378,7 +415,7 @@ fn nft_table_check(nft: &Path) -> TableCheck {
                 TableCheck::Error(text)
             }
         }
-        Err(error) => TableCheck::Error(format!("не удалось запустить nft: {error}")),
+        Err(error) => TableCheck::Error(tf("failed to run nft: {0}", &[&error])),
     }
 }
 
@@ -389,18 +426,19 @@ fn nft_delete_table(nft: &Path) -> std::result::Result<(), Failure> {
             let output = Command::new(nft)
                 .args(["delete", "table", "inet", "runa_net"])
                 .output()
-                .map_err(|error| Failure::new(format!("не удалось запустить nft: {error}")))?;
+                .map_err(|error| Failure::new(tf("failed to run nft: {0}", &[&error])))?;
             if output.status.success() {
                 Ok(())
             } else {
-                Err(Failure::new(format!(
-                    "nft delete table: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
+                Err(Failure::new(tf(
+                    "nft delete table: {0}",
+                    &[&String::from_utf8_lossy(&output.stderr).trim()],
                 )))
             }
         }
-        TableCheck::Denied(text) | TableCheck::Error(text) => Err(Failure::new(format!(
-            "не удалось проверить таблицу runa_net: {text}"
+        TableCheck::Denied(text) | TableCheck::Error(text) => Err(Failure::new(tf(
+            "failed to check the runa_net table: {0}",
+            &[&text],
         ))),
     }
 }
@@ -443,9 +481,9 @@ fn load_state(path: &Path) -> Result<Option<HelperState>> {
 
 fn load_state_checked(path: &Path) -> std::result::Result<Option<HelperState>, Failure> {
     load_state(path).map_err(|error| {
-        Failure::new(format!(
-            "файл состояния helper повреждён ({error:#}); выполните reset или удалите {}",
-            path.display()
+        Failure::new(tf(
+            "helper state file is corrupted ({0}); run reset or delete {1}",
+            &[&format!("{error:#}"), &path.display()],
         ))
     })
 }
@@ -469,12 +507,27 @@ fn save_state(path: &Path, state: &HelperState) -> Result<()> {
 // Subcommands
 // ---------------------------------------------------------------------------
 
+fn authtoken_status() -> Option<AuthtokenStatus> {
+    let path = Path::new(ZEROTIER_AUTHTOKEN_PATH);
+    if !path.exists() {
+        return None;
+    }
+    let readable = std::fs::File::open(path).is_ok();
+    Some(AuthtokenStatus {
+        path: ZEROTIER_AUTHTOKEN_PATH.to_string(),
+        readable,
+    })
+}
+
 fn status_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperResponse, Failure> {
     let (state, message) = match load_state(state_path) {
         Ok(state) => (state, None),
         Err(error) => (
             None,
-            Some(format!("Не удалось прочитать состояние helper: {error:#}")),
+            Some(tf(
+                "Failed to read helper state: {0}",
+                &[&format!("{error:#}")],
+            )),
         ),
     };
     let nft = match tools.nft.as_deref() {
@@ -483,7 +536,7 @@ fn status_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRe
             accessible: false,
             table_present: None,
             port: None,
-            error: Some("nft не найден".to_string()),
+            error: Some(tr("nft not found").to_string()),
         },
         Some(nft) => match nft_table_check(nft) {
             TableCheck::Present(text) => NftStatus {
@@ -523,6 +576,7 @@ fn status_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRe
         message,
         state,
         nft: Some(nft),
+        authtoken: authtoken_status(),
         ..Default::default()
     })
 }
@@ -539,7 +593,7 @@ fn join_impl(tools: &Tools, network_raw: &str) -> std::result::Result<HelperResp
         helper_version: Some(HELPER_VERSION.to_string()),
         action: Some("join".to_string()),
         message: Some(if output.trim().is_empty() {
-            format!("Запрос на подключение к сети {network} отправлен")
+            tf("Join request for network {0} sent", &[&network])
         } else {
             output.trim().to_string()
         }),
@@ -566,14 +620,17 @@ fn prepare_impl(
         .ok_or_else(|| {
             Failure::code(
                 "network_not_joined",
-                format!("Сеть {network} не найдена в ZeroTier — сначала подключитесь к ней"),
+                tf(
+                    "Network {0} not found in ZeroTier — join it first",
+                    &[&network],
+                ),
             )
         })?;
     validate_ready(info)?;
     let iface = info
         .interface
         .clone()
-        .ok_or_else(|| Failure::code("no_interface", "У сети нет интерфейса zt*"))?;
+        .ok_or_else(|| Failure::code("no_interface", tr("The network has no zt* interface")))?;
 
     let old_state = load_state_checked(state_path)?;
     let same_network = old_state
@@ -652,7 +709,7 @@ fn prepare_impl(
                     );
                     return Err(Failure::code(
                         "zerotier_set_failed",
-                        "ZeroTier не применил allowDefault=0/allowGlobal=0",
+                        tr("ZeroTier did not apply allowDefault=0/allowGlobal=0"),
                     ));
                 }
             }
@@ -675,7 +732,7 @@ fn prepare_impl(
         rollback_new_flags();
         return Err(Failure::code(
             "nft_missing",
-            "nftables (nft) не установлен — правила Runa не применены",
+            tr("nftables (nft) is not installed — Runa rules were not applied"),
         )
         .with_manual(manual_instructions(&iface, port)));
     };
@@ -683,7 +740,7 @@ fn prepare_impl(
         rollback_new_flags();
         return Err(Failure::code(
             "nft_failed",
-            format!("Не удалось применить правила nftables: {}", error.message),
+            tf("Failed to apply nftables rules: {0}", &[&error.message]),
         )
         .with_manual(manual_instructions(&iface, port)));
     }
@@ -707,8 +764,9 @@ fn prepare_impl(
             let _ = nft_delete_table(nft);
         }
         rollback_new_flags();
-        return Err(Failure::new(format!(
-            "Не удалось сохранить состояние helper: {error:#}"
+        return Err(Failure::new(tf(
+            "Failed to save helper state: {0}",
+            &[&format!("{error:#}")],
         )));
     }
 
@@ -719,8 +777,9 @@ fn prepare_impl(
         ok: true,
         helper_version: Some(HELPER_VERSION.to_string()),
         action: Some("prepare".to_string()),
-        message: Some(format!(
-            "Сеть {network} подготовлена: TCP {port} открыт только на {iface}"
+        message: Some(tf(
+            "Network {0} is prepared: TCP {1} is open only on {2}",
+            &[&network, &port, &iface],
         )),
         state: Some(state),
         ..Default::default()
@@ -740,7 +799,7 @@ fn update_port_impl(
         .ok_or_else(|| {
             Failure::code(
                 "not_prepared",
-                "Сеть ещё не подготовлена — сначала выполните prepare",
+                tr("The network is not prepared yet — run prepare first"),
             )
         })?;
     let networks = list_networks(cli)?;
@@ -750,17 +809,17 @@ fn update_port_impl(
         .ok_or_else(|| {
             Failure::code(
                 "network_not_joined",
-                format!("Сеть {} больше не подключена", state.network),
+                tf("Network {0} is no longer joined", &[&state.network]),
             )
         })?;
     validate_ready(info)?;
     let iface = info
         .interface
         .clone()
-        .ok_or_else(|| Failure::code("no_interface", "У сети нет интерфейса zt*"))?;
+        .ok_or_else(|| Failure::code("no_interface", tr("The network has no zt* interface")))?;
 
     let nft = tools.nft.as_deref().ok_or_else(|| {
-        Failure::code("nft_missing", "nftables (nft) не установлен")
+        Failure::code("nft_missing", tr("nftables (nft) is not installed"))
             .with_manual(manual_instructions(&iface, port))
     })?;
     let old_port = state.port;
@@ -768,7 +827,7 @@ fn update_port_impl(
     if let Err(error) = nft_apply(nft, &script) {
         return Err(Failure::code(
             "nft_failed",
-            format!("Не удалось обновить порт в nftables: {}", error.message),
+            tf("Failed to update the nftables port: {0}", &[&error.message]),
         )
         .with_manual(manual_instructions(&iface, port)));
     }
@@ -777,8 +836,9 @@ fn update_port_impl(
     state.updated_at = unix_now();
     if let Err(error) = save_state(state_path, &state) {
         let _ = nft_apply(nft, &nft_script(&state.interface, old_port));
-        return Err(Failure::new(format!(
-            "Не удалось сохранить состояние helper: {error:#}"
+        return Err(Failure::new(tf(
+            "Failed to save helper state: {0}",
+            &[&format!("{error:#}")],
         )));
     }
     log(&format!(
@@ -789,9 +849,9 @@ fn update_port_impl(
         ok: true,
         helper_version: Some(HELPER_VERSION.to_string()),
         action: Some("update-port".to_string()),
-        message: Some(format!(
-            "Правило Runa обновлено: TCP {port} на {}",
-            state.interface
+        message: Some(tf(
+            "Runa rule updated: TCP {0} on {1}",
+            &[&port, &state.interface],
         )),
         state: Some(state),
         ..Default::default()
@@ -815,7 +875,7 @@ fn reset_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRes
     } else if let Some(state) = state.as_ref().filter(|state| state.applied)
         && state.interface.starts_with("zt")
     {
-        errors.push("nft не найден — таблицу inet runa_net удалите вручную".to_string());
+        errors.push(tr("nft not found — delete the inet runa_net table manually").to_string());
     }
 
     if let Some(state) = state.as_ref() {
@@ -823,7 +883,7 @@ fn reset_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRes
             None => {
                 if state.changed_allow_default || state.changed_allow_global {
                     errors.push(
-                        "zerotier-cli не найден — не удалось вернуть allowDefault/allowGlobal"
+                        tr("zerotier-cli not found — failed to restore allowDefault/allowGlobal")
                             .to_string(),
                     );
                 }
@@ -840,9 +900,9 @@ fn reset_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRes
     }
 
     if !errors.is_empty() {
-        return Err(Failure::new(format!(
-            "Сброс выполнен не полностью: {}",
-            errors.join("; ")
+        return Err(Failure::new(tf(
+            "Reset was incomplete: {0}",
+            &[&errors.join("; ")],
         )));
     }
 
@@ -850,9 +910,9 @@ fn reset_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRes
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(Failure::new(format!(
-                "не удалось удалить {}: {error}",
-                state_path.display()
+            return Err(Failure::new(tf(
+                "failed to delete {0}: {1}",
+                &[&state_path.display(), &error],
             )));
         }
     }
@@ -862,12 +922,136 @@ fn reset_impl(tools: &Tools, state_path: &Path) -> std::result::Result<HelperRes
         helper_version: Some(HELPER_VERSION.to_string()),
         action: Some("reset".to_string()),
         message: Some(
-            "Настройки Runa сброшены: таблица inet runa_net удалена, флаги ZeroTier восстановлены"
-                .to_string(),
+            tr(
+                "Runa settings reset: the inet runa_net table is removed and ZeroTier flags are restored",
+            )
+            .to_string(),
         ),
         state: None,
         ..Default::default()
     })
+}
+
+#[cfg(unix)]
+fn effective_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self")
+        .map(|meta| meta.uid())
+        .unwrap_or(u32::MAX)
+}
+
+#[cfg(not(unix))]
+fn effective_uid() -> u32 {
+    0
+}
+
+fn invoking_uid() -> Option<u32> {
+    for key in ["PKEXEC_UID", "SUDO_UID"] {
+        if let Ok(value) = std::env::var(key)
+            && let Ok(uid) = value.trim().parse::<u32>()
+        {
+            return Some(uid);
+        }
+    }
+    None
+}
+
+/// Grant the invoking user read access to ZeroTier's authtoken.secret with a
+/// persistent file ACL, so `zerotier-cli` works without root from now on.
+fn grant_access_impl(uid_arg: Option<u32>) -> std::result::Result<HelperResponse, Failure> {
+    if effective_uid() != 0 {
+        return Err(Failure::code(
+            "needs_root",
+            tr("Root privileges are required to grant ZeroTier access"),
+        ));
+    }
+    let uid = uid_arg.or_else(invoking_uid).ok_or_else(|| {
+        Failure::code(
+            "unknown_user",
+            tr("Cannot determine which user to grant access to (PKEXEC_UID/SUDO_UID missing)"),
+        )
+    })?;
+    if uid == 0 {
+        return Err(Failure::code(
+            "invalid_user",
+            tr("Refusing to grant ZeroTier access to root"),
+        ));
+    }
+    let path = Path::new(ZEROTIER_AUTHTOKEN_PATH);
+    if !path.is_file() {
+        return Err(Failure::code(
+            "authtoken_missing",
+            tf(
+                "ZeroTier authtoken not found: {0}",
+                &[&ZEROTIER_AUTHTOKEN_PATH],
+            ),
+        ));
+    }
+    let Some(setfacl) = find_executable("setfacl") else {
+        return Err(Failure::code(
+            "setfacl_missing",
+            tr("setfacl (acl package) is not installed"),
+        )
+        .with_manual(tr(
+            "Install the acl package, then run: sudo setfacl -m u:<uid>:r /var/lib/zerotier-one/authtoken.secret",
+        )));
+    };
+    set_acl_user(&setfacl, path, uid, "r")?;
+    // The parent directory must be traversable for the user as well.
+    if let Some(dir) = path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let others_exec = std::fs::metadata(dir)
+                .map(|meta| meta.permissions().mode() & 0o001 != 0)
+                .unwrap_or(false);
+            if !others_exec {
+                set_acl_user(&setfacl, dir, uid, "x")?;
+            }
+        }
+    }
+    log(&format!(
+        "granted user {uid} read access to {ZEROTIER_AUTHTOKEN_PATH}"
+    ));
+    Ok(HelperResponse {
+        ok: true,
+        helper_version: Some(HELPER_VERSION.to_string()),
+        action: Some("grant-access".to_string()),
+        message: Some(tf(
+            "Read access to {0} granted for user {1}. zerotier-cli now works without root.",
+            &[&ZEROTIER_AUTHTOKEN_PATH, &uid],
+        )),
+        ..Default::default()
+    })
+}
+
+fn set_acl_user(
+    setfacl: &Path,
+    target: &Path,
+    uid: u32,
+    perms: &str,
+) -> std::result::Result<(), Failure> {
+    let spec = format!("u:{uid}:{perms}");
+    let output = Command::new(setfacl)
+        .args(["-m", &spec, "--"])
+        .arg(target)
+        .output()
+        .map_err(|error| Failure::new(tf("failed to run setfacl: {0}", &[&error])))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(Failure::code(
+        "setfacl_failed",
+        tf(
+            "setfacl failed: {0}",
+            &[&if stderr.is_empty() {
+                output.status.to_string()
+            } else {
+                stderr
+            }],
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -1002,6 +1186,19 @@ exit 1
             }
         );
         assert!(Cli::try_parse_from(["runa-net-helper", "exec", "rm", "-rf", "/"]).is_err());
+        assert_eq!(
+            Cli::try_parse_from(["runa-net-helper", "grant-access", "--uid", "1000"])
+                .unwrap()
+                .command,
+            CommandArg::GrantAccess { uid: Some(1000) }
+        );
+        assert_eq!(
+            Cli::try_parse_from(["runa-net-helper", "--lang", "en", "status"])
+                .unwrap()
+                .lang
+                .as_deref(),
+            Some("en")
+        );
         assert!(
             Cli::try_parse_from([
                 "runa-net-helper",

@@ -22,7 +22,10 @@ fn main() {
         if argument == "--help" || argument == "-h" {
             println!("{}", tr("Runa GUI — wrapper over runa-core"));
             println!("{}", tr("Usage: runa-gui [--version] [--help]"));
-            println!("{}", tr("Data directory is set by RUNA_ROOT (or RUNA_DATA)."));
+            println!(
+                "{}",
+                tr("Data directory is set by RUNA_ROOT (or RUNA_DATA).")
+            );
             println!("{}", tr("Arguments: [build] [--user NAME] [--no-assets]"));
             return;
         }

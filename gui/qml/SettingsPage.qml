@@ -320,7 +320,7 @@ Item {
             // -------------------------------------------------------- appearance
             RCard {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 136
+                Layout.preferredHeight: 280
                 padding: 20
 
                 ColumnLayout {
@@ -436,6 +436,77 @@ Item {
                             icon: "check"
                             text: qsTr("Apply")
                             onClicked: accentField.accepted()
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Theme.border
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: qsTr("Boot animation")
+                                color: Theme.text
+                                font.pixelSize: Theme.fontMd
+                            }
+                            Text {
+                                text: qsTr("Short animated start-up. Turn it off to open the lobby instantly.")
+                                color: Theme.dim
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                        RSwitch {
+                            checked: api.splashEnabled
+                            onToggled: function (value) {
+                                api.applySplash(value);
+                                app.toast(value ? qsTr("Boot animation on")
+                                                : qsTr("Boot animation off"));
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Theme.border
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: qsTr("Window frame")
+                                color: Theme.text
+                                font.pixelSize: Theme.fontMd
+                            }
+                            Text {
+                                text: qsTr("Qt: frameless window with Runa's own title bar. GTK: native window frame.")
+                                color: Theme.dim
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                        RSegmented {
+                            Layout.preferredWidth: 256
+                            options: [qsTr("Auto"), "Qt", "GTK"]
+                            currentIndex: api.windowFrame === "gtk" ? 2
+                                : (api.windowFrame === "qt" ? 1 : 0)
+                            onActivated: function (index) {
+                                api.applyWindowFrame(index === 2 ? "gtk"
+                                                    : (index === 1 ? "qt" : "auto"));
+                                app.toast(index === 2 ? qsTr("Window frame: GTK")
+                                          : (index === 1 ? qsTr("Window frame: Qt")
+                                                         : qsTr("Window frame: auto")));
+                            }
                         }
                     }
                 }

@@ -56,6 +56,7 @@ fn main() {
             .qml_file("qml/RSelect.qml")
             .qml_file("qml/RSlider.qml")
             .qml_file("qml/RSpinner.qml")
+            .qml_file("qml/RSplash.qml")
             .qml_file("qml/RSwitch.qml")
             .qml_file("qml/RTextField.qml")
             .qml_file("qml/RToast.qml")
