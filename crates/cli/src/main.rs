@@ -37,8 +37,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print launcher and environment info
-    Info,
     /// List Minecraft versions from the official manifest
     Versions {
         /// Include snapshots
@@ -141,6 +139,7 @@ enum Command {
         action: NetAction,
     },
     /// Show all commands and flags, or help for one command (e.g. `runa help instance mods`)
+    #[command(alias = "info")]
     Help {
         /// Command path, e.g. `instance mods`
         #[arg(value_name = "COMMAND")]
@@ -290,7 +289,6 @@ async fn main() -> Result<()> {
     };
 
     match command {
-        Command::Info => info()?,
         Command::Versions {
             snapshots,
             old,
@@ -354,7 +352,7 @@ fn help_cmd(path: &[String]) -> Result<()> {
         lines.push("Pacman-style short commands:".to_string());
         lines.extend(
             [
-                "  runa -I                          info",
+                "  runa -I                          help (alias info)",
                 "  runa -V[solj]                    versions (s snapshots, o old, l latest, j json)",
                 "  runa -X[j] <version>             inspect",
                 "  runa -S[dn] <version>            install (d dry-run, n no-assets; -r root, -p jobs)",
@@ -667,14 +665,6 @@ fn args_spec(cmd: &clap::Command) -> String {
         }
     }
     out
-}
-
-fn info() -> Result<()> {
-    print_lines([
-        format!("Runa {} — offline Minecraft launcher", runa_core::VERSION),
-        "status: vanilla + NeoForge launch, offline accounts".to_string(),
-    ])?;
-    Ok(())
 }
 
 async fn versions(snapshots: bool, old: bool, latest: bool, json: bool) -> Result<()> {
