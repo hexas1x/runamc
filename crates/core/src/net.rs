@@ -632,8 +632,28 @@ pub fn fetch_helper_report() -> HelperReport {
             ),
         };
     };
-    match Command::new(&path).arg("status").output() {
+    helper_report_from_output(&path, Command::new(&path).arg("status").output())
+}
+
+fn helper_report_from_output(
+    path: &Path,
+    output: std::io::Result<std::process::Output>,
+) -> HelperReport {
+    match output {
         Ok(output) => {
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return HelperReport {
+                    installed: true,
+                    path: Some(path.display().to_string()),
+                    response: None,
+                    error: Some(if stderr.is_empty() {
+                        format!("helper завершился с {}", output.status)
+                    } else {
+                        stderr
+                    }),
+                };
+            }
             let text = String::from_utf8_lossy(&output.stdout);
             match serde_json::from_str::<HelperResponse>(&text) {
                 Ok(response) => HelperReport {
@@ -667,6 +687,22 @@ pub fn fetch_helper_report() -> HelperReport {
             error: Some(format!("Не удалось запустить helper: {error}")),
         },
     }
+}
+
+/// Run the helper's read-only `status` with root through sudo or pkexec.
+pub fn fetch_helper_report_elevated() -> HelperReport {
+    let Some(path) = find_net_helper() else {
+        return fetch_helper_report();
+    };
+    let Some(tool) = find_executable("sudo").or_else(|| find_executable("pkexec")) else {
+        return HelperReport {
+            installed: true,
+            path: Some(path.display().to_string()),
+            response: None,
+            error: Some("sudo/pkexec не найден — нет способа запросить root".to_string()),
+        };
+    };
+    helper_report_from_output(&path, Command::new(tool).arg(&path).arg("status").output())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

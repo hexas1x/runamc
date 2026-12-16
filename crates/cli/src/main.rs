@@ -1300,7 +1300,21 @@ fn net_status_cmd(json: bool) -> Result<()> {
     let config = Config::load();
     let paths = RootPaths::new(config.data_root());
     let zt = net::fetch_status();
-    let helper = net::fetch_helper_report();
+    let mut helper = net::fetch_helper_report();
+    let mut elevation_error = None;
+    let needs_root = helper
+        .response
+        .as_ref()
+        .and_then(|response| response.nft.as_ref())
+        .is_some_and(|nft| nft.available && !nft.accessible);
+    if !json && needs_root {
+        let elevated = net::fetch_helper_report_elevated();
+        if elevated.response.is_some() {
+            helper = elevated;
+        } else {
+            elevation_error = elevated.error;
+        }
+    }
     let servers = net::load_servers(&paths).unwrap_or_default();
     let selected = zt.selected(config.zerotier_network.as_deref());
     let connection = selected
@@ -1408,16 +1422,26 @@ fn net_status_cmd(json: bool) -> Result<()> {
                 lines.push("Runa helper: правил нет".to_string());
             }
             if let Some(nft) = &response.nft {
-                lines.push(format!(
-                    "nft: available={} table={:?} port={:?}{}",
-                    nft.available,
-                    nft.table_present,
-                    nft.port,
-                    nft.error
+                if nft.available && nft.accessible {
+                    lines.push(match nft.table_present {
+                        Some(true) => format!(
+                            "nft: таблица inet runa_net есть, порт {}",
+                            nft.port
+                                .map(|port| port.to_string())
+                                .unwrap_or_else(|| "не определен".to_string())
+                        ),
+                        Some(false) => "nft: таблицы inet runa_net нет".to_string(),
+                        None => "nft: состояние таблицы неизвестно".to_string(),
+                    });
+                } else if nft.available {
+                    let reason = elevation_error
                         .as_deref()
-                        .map(|error| format!(" error={error}"))
-                        .unwrap_or_default()
-                ));
+                        .and_then(|error| error.lines().next())
+                        .unwrap_or("нужен root для чтения nftables");
+                    lines.push(format!("nft: состояние таблицы недоступно ({reason})"));
+                } else {
+                    lines.push("nft: nft не найден".to_string());
+                }
             }
             if let Some(message) = &response.message {
                 lines.push(format!("helper: {message}"));

@@ -59,6 +59,8 @@ runa net prepare --network 8056c2e21c000001 --port 25565
 runa net reset
 ```
 
+`runa net status` может запросить пароль root через `sudo`/`pkexec`, чтобы показать реальное состояние таблицы nftables. С `--json` пароль не запрашивается.
+
 Поддерживается короткий синтаксис в духе pacman: `runa -Bn pack -v 1.21.4 -l neoforge`, `runa -Bm pack a jei`, `runa -Bp pack`, `runa -Sdn 1.21.4`, `runa -Vso`.
 
 Конфиг — `~/.config/runa/config.json`, данные — `~/.local/share/runa`. Сборка хранится в `instances/<имя>/` и содержит `mods/`, `saves/`, `config/` и остальные файлы игры.
@@ -121,6 +123,8 @@ runa net join --network 8056c2e21c000001
 runa net prepare --network 8056c2e21c000001 --port 25565
 runa net reset
 ```
+
+`runa net status` may ask for the root password through `sudo`/`pkexec` to show the real nftables table state. `--json` never prompts.
 
 Pacman-style short syntax is supported as well: `runa -Bn pack -v 1.21.4 -l neoforge`, `runa -Bm pack a jei`, `runa -Bp pack`, `runa -Sdn 1.21.4`, `runa -Vso`.
 

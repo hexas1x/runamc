@@ -432,6 +432,9 @@ cargo run -p runa-cli -- info # запуск из исходников
   QObject-свойства; `gui/qml/FriendsPage.qml` — вкладка «Друзья».
 - CLI: `runa net status|join|prepare|update-port|reset` для отладки; GUI не
   зависит от CLI-вывода и вызывает helper напрямую через `pkexec`.
+  `net status` при недоступном без root nftables повторяет helper `status`
+  через `sudo`/`pkexec`, чтобы показать реальную таблицу; `--json` не
+  элевирует и не запрашивает пароль.
 - `scripts/install.sh` ставит helper только после отдельного вопроса (или
   `--helper`) в `/usr/local/libexec/runa`; `--no-helper` пропускает его.
   `./install.sh` (локальная сборка) ставит helper по умолчанию, `--no-helper`
