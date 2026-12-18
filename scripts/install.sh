@@ -6,7 +6,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
-#   curl -fsSL ... | bash -s -- --version v0.1.9
+#   curl -fsSL ... | bash -s -- --version v0.1.10
 #   curl -fsSL ... | bash -s -- --gui --no-helper
 #   curl -fsSL ... | bash -s -- --no-gui --helper
 #   ./scripts/install.sh --prefix /usr/local
@@ -20,7 +20,7 @@
 #   --uninstall             remove installed files
 #
 # Environment:
-#   RUNA_VERSION=v0.1.9     same as --version
+#   RUNA_VERSION=v0.1.10     same as --version
 #   PREFIX=$HOME/.local     same as --prefix
 #   RUNA_GUI=ask|yes|no     same as --gui/--no-gui
 #   RUNA_HELPER=ask|yes|no  same as --helper/--no-helper
@@ -45,7 +45,7 @@ Runa installer — CLI is always installed; GUI and network helper are optional.
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
-  curl -fsSL ... | bash -s -- --version v0.1.9
+  curl -fsSL ... | bash -s -- --version v0.1.10
   curl -fsSL ... | bash -s -- --gui --no-helper
   curl -fsSL ... | bash -s -- --no-gui --helper
   ./scripts/install.sh --prefix /usr/local
@@ -190,7 +190,7 @@ verify_asset() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)
-            VERSION="${2:?--version requires a tag, e.g. v0.1.9}"
+            VERSION="${2:?--version requires a tag, e.g. v0.1.10}"
             shift 2
             ;;
         --prefix)
@@ -380,10 +380,27 @@ if [[ "$HELPER" -eq 1 ]]; then
     fi
 fi
 
+GUI_DEPS_SCRIPT=""
+GUI_DEPS_FROM_RELEASE=0
+if [[ "$GUI" -eq 1 ]]; then
+    ASSET_DEPS="gui-deps.sh"
+    if download "$BASE/$ASSET_DEPS" "$TMP/gui-deps.sh" 2>/dev/null && [[ -s "$TMP/gui-deps.sh" ]]; then
+        GUI_DEPS_FROM_RELEASE=1
+    elif download "https://raw.githubusercontent.com/$REPO/$RAW_REF/scripts/gui-deps.sh" "$TMP/gui-deps.sh" 2>/dev/null && [[ -s "$TMP/gui-deps.sh" ]]; then
+        GUI_DEPS_FROM_RELEASE=0
+    else
+        rm -f "$TMP/gui-deps.sh"
+    fi
+    [[ -s "$TMP/gui-deps.sh" ]] && GUI_DEPS_SCRIPT="$TMP/gui-deps.sh"
+fi
+
 if download "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null; then
     verify_asset "$TMP/cli" "$ASSET_CLI"
     if [[ "$GUI" -eq 1 ]]; then
         verify_asset "$TMP/gui" "$ASSET_GUI"
+        if [[ "$GUI_DEPS_FROM_RELEASE" -eq 1 && -n "$GUI_DEPS_SCRIPT" ]]; then
+            verify_asset "$TMP/gui-deps.sh" "$ASSET_DEPS"
+        fi
     fi
     if [[ "$HELPER" -eq 1 ]]; then
         verify_asset "$TMP/helper" "$ASSET_HELPER"
@@ -428,7 +445,9 @@ EOF
     fi
     update_desktop_database
 
-    if command -v ldd >/dev/null 2>&1; then
+    if [[ -n "$GUI_DEPS_SCRIPT" ]]; then
+        bash "$GUI_DEPS_SCRIPT" "$TMP/gui" || true
+    elif command -v ldd >/dev/null 2>&1; then
         missing_libs="$(LC_ALL=C ldd "$TMP/gui" 2>/dev/null | awk '/not found/ { print $1 }' | sort -u | tr '\n' ' ')"
         if [[ -n "$missing_libs" ]]; then
             echo "warning: GUI runtime libraries are missing: $missing_libs" >&2

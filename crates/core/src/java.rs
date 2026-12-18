@@ -66,7 +66,12 @@ pub async fn ensure_runtime(
     let dir = root.runtime_dir().join(&component).join(platform);
     let java = java_binary(&dir, platform);
 
-    if java.exists() {
+    // Only reuse a runtime whose install finished completely: an interrupted
+    // download can leave a valid-looking `bin/java` with missing libraries or
+    // without the executable bit, because the chmod pass runs last.
+    let marker = dir.join(RUNTIME_READY_MARKER);
+    if java.exists() && marker.exists() {
+        ensure_runtime_permissions(&dir, platform)?;
         return Ok(java);
     }
 
@@ -108,6 +113,8 @@ pub async fn ensure_runtime(
             set_executable(&dir.join(relative))?;
         }
     }
+
+    std::fs::write(&marker, b"ok")?;
 
     Ok(java_binary(&dir, platform))
 }
@@ -158,6 +165,19 @@ fn java_binary(dir: &Path, platform: &str) -> PathBuf {
     } else {
         dir.join("bin").join("java")
     }
+}
+
+const RUNTIME_READY_MARKER: &str = ".runa-runtime-ok";
+
+fn ensure_runtime_permissions(dir: &Path, platform: &str) -> Result<()> {
+    set_executable(&java_binary(dir, platform))?;
+    if !platform.starts_with("windows") {
+        let spawn_helper = dir.join("lib").join("jspawnhelper");
+        if spawn_helper.exists() {
+            set_executable(&spawn_helper)?;
+        }
+    }
+    Ok(())
 }
 
 fn set_executable(path: &Path) -> Result<()> {

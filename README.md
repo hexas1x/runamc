@@ -23,7 +23,29 @@ CLI и GUI используют одно ядро и общий каталог �
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
 ```
 
-Скрипт всегда ставит `runa` в `~/.local/bin`, затем отдельно спрашивает, устанавливать ли GUI (`runa-gui` с ярлыком в меню приложений) и helper для игры по сети. Для неинтерактивной установки есть флаги `--gui`/`--no-gui` и `--helper`/`--no-helper`. Если в выбранном релизе нет GUI или helper, установщик предупредит и поставит доступные компоненты. Версию и каталог можно задать: `--version v0.1.9`, `--prefix /usr/local`, удалить — `--uninstall`. Для GUI нужен Qt 6/QML, для helper — `nftables` и `polkit`; ZeroTier ставится отдельно.
+Скрипт всегда ставит `runa` в `~/.local/bin`, затем отдельно спрашивает, устанавливать ли GUI (`runa-gui` с ярлыком в меню приложений) и helper для игры по сети. Для неинтерактивной установки есть флаги `--gui`/`--no-gui` и `--helper`/`--no-helper`. Если в выбранном релизе нет GUI или helper, установщик предупредит и поставит доступные компоненты. Версию и каталог можно задать: `--version v0.1.10`, `--prefix /usr/local`, удалить — `--uninstall`. Для helper нужны `nftables` и `polkit`; ZeroTier ставится отдельно. Перед установкой GUI установщик проверяет его зависимости от Qt 6/QML (см. ниже).
+
+### Зависимости GUI (Qt 6 / QML)
+
+`runa-gui` не несёт Qt внутри: релизный бинарник линкуется с системным Qt 6 и берёт QML-модули из системного каталога Qt. Установщик запускает проверку (`scripts/gui-deps.sh`; вручную — `bash scripts/gui-deps.sh ~/.local/bin/runa-gui`) и пишет, чего не хватает и что установить. Сама проверка всегда идёт при установке GUI; CLI `runa` от Qt не зависит.
+
+Linux Mint / Ubuntu / Debian:
+
+```bash
+sudo apt install libqt6quickcontrols2-6 libqt6quick6 libqt6quicktemplates2-6 libqt6qml6 \
+  qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+  qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-shapes \
+  qml6-module-qtqml qml6-module-qtqml-workerscript
+```
+
+Arch Linux: `sudo pacman -S qt6-base qt6-declarative`. Fedora: `sudo dnf install qt6-qtbase qt6-qtdeclarative`.
+
+Важно: релизный `runa-gui` собран против Qt 6.12, а в дистрибутивах с более старым Qt (например, Linux Mint 21/22 — Qt 6.2/6.4) он не запустится даже после установки библиотек: при загрузке будет ошибка `version 'Qt_6.12' not found`. Тогда есть два пути:
+
+- собрать GUI из исходников против Qt вашего дистрибутива (см. «Сборка»; нужны `rust`, `qt6-base-dev`, `qt6-declarative-dev`, `qt6-tools-dev` и `qt6-l10n-tools` в Mint/Ubuntu);
+- либо поставить Qt не ниже требуемой версии (Qt online installer или `aqtinstall`) и запускать с `LD_LIBRARY_PATH=<qt>/lib QML_IMPORT_PATH=<qt>/qml runa-gui`.
+
+Проверка зависимостей подсказывает эти варианты прямо при установке, а также определяет пакеты для apt/pacman/dnf/zypper.
 
 ### Сборка
 
@@ -88,7 +110,29 @@ Prebuilt CLI, GUI and helper from the latest release:
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
 ```
 
-The script always installs `runa` into `~/.local/bin`, then asks separately whether to install the GUI (`runa-gui` with a desktop entry) and the optional network helper. For non-interactive installs use `--gui`/`--no-gui` and `--helper`/`--no-helper`. If the selected release lacks the GUI or helper, the installer warns and installs the available components. Options: `--version v0.1.9`, `--prefix /usr/local`, `--uninstall`. The GUI needs the Qt 6/QML runtime; the helper needs `nftables` and `polkit`; ZeroTier is installed separately.
+The script always installs `runa` into `~/.local/bin`, then asks separately whether to install the GUI (`runa-gui` with a desktop entry) and the optional network helper. For non-interactive installs use `--gui`/`--no-gui` and `--helper`/`--no-helper`. If the selected release lacks the GUI or helper, the installer warns and installs the available components. Options: `--version v0.1.10`, `--prefix /usr/local`, `--uninstall`. The helper needs `nftables` and `polkit`; ZeroTier is installed separately. Before installing the GUI the installer checks its Qt 6/QML runtime dependencies (see below).
+
+### GUI dependencies (Qt 6 / QML)
+
+`runa-gui` does not bundle Qt: the release binary links against the system Qt 6 and loads QML modules from the system Qt directory. The installer runs a dependency check (`scripts/gui-deps.sh`; manually: `bash scripts/gui-deps.sh ~/.local/bin/runa-gui`) and reports what is missing and how to install it. The check always runs when the GUI is installed; the `runa` CLI does not use Qt.
+
+Linux Mint / Ubuntu / Debian:
+
+```bash
+sudo apt install libqt6quickcontrols2-6 libqt6quick6 libqt6quicktemplates2-6 libqt6qml6 \
+  qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+  qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-shapes \
+  qml6-module-qtqml qml6-module-qtqml-workerscript
+```
+
+Arch Linux: `sudo pacman -S qt6-base qt6-declarative`. Fedora: `sudo dnf install qt6-qtbase qt6-qtdeclarative`.
+
+Important: the released `runa-gui` is built against Qt 6.12. On distributions whose Qt is older (for example Linux Mint 21/22 ship Qt 6.2/6.4) it will not start even with the libraries installed and fails with `version 'Qt_6.12' not found`. Two options in that case:
+
+- build the GUI from source against your distribution's Qt (see Build; on Mint/Ubuntu install `rust`, `qt6-base-dev`, `qt6-declarative-dev`, `qt6-tools-dev`, `qt6-l10n-tools` first);
+- or install a Qt at least as new as required (Qt online installer or `aqtinstall`) and run it with `LD_LIBRARY_PATH=<qt>/lib QML_IMPORT_PATH=<qt>/qml runa-gui`.
+
+The dependency check prints these options during installation and detects packages for apt/pacman/dnf/zypper.
 
 ### Build
 

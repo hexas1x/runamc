@@ -150,6 +150,8 @@ if [[ "$BUNDLE" -eq 1 ]]; then
     if [[ -f "$ROOT/assets/runa.svg" ]]; then
         cp "$ROOT/assets/runa.svg" "$REL_DIR/runa.svg"
     fi
+    cp "$ROOT/scripts/gui-deps.sh" "$REL_DIR/gui-deps.sh"
+    chmod +x "$REL_DIR/gui-deps.sh"
 
     (
         cd "$REL_DIR"
@@ -163,6 +165,7 @@ if [[ "$BUNDLE" -eq 1 ]]; then
         if [[ -f "runa.svg" ]]; then
             FILES+=("runa.svg")
         fi
+        FILES+=("gui-deps.sh")
         if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${FILES[@]}" > SHA256SUMS
         elif command -v shasum >/dev/null 2>&1; then

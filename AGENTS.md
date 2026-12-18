@@ -46,7 +46,8 @@ runa/
 ├── test.sh                 # fmt + clippy + tests
 ├── install.sh              # установка runa/runa-gui → prefix, helper → /usr/local (sudo сам; --no-helper)
 ├── scripts/
-│   └── install.sh          # standalone: CLI всегда, GUI/helper по вопросам или флагам
+│   ├── install.sh          # standalone: CLI всегда, GUI/helper по вопросам или флагам
+│   └── gui-deps.sh         # проверка зависимостей runa-gui (Qt 6.12+, libs, QML, пакеты)
 ├── README.md               # публичный README (RU + EN, якоря #ru/#en)
 ├── AGENTS.md               # этот файл
 ├── LICENSE                 # полный текст GNU GPL v3
@@ -279,6 +280,7 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 ./install.sh --uninstall      # удалить установленные файлы (включая helper)
 ./scripts/install.sh          # CLI всегда; GUI/helper спрашивает (--gui/--no-gui/--helper/--no-helper)
 curl -fsSL https://raw.githubusercontent.com/hexas1x/runamc/main/scripts/install.sh | bash
+bash scripts/gui-deps.sh ~/.local/bin/runa-gui  # проверка Qt/QML-зависимостей GUI вручную
 cargo run -p runa-cli -- info # запуск из исходников
 (cd gui && cargo build --release)  # только GUI
 ./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных
@@ -389,6 +391,10 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   classifier, чистить старую папку перед распаковкой.
 - Legacy assets (pre-1.7.2, `virtual`/`map_to_resources`) — вне MVP.
 - Java: версия обязательна по `javaVersion`, иначе краш на старте.
+  Runtime считается установленным только при наличии `bin/java` И маркера
+  `.runa-runtime-ok` в каталоге runtime (пишется после chmod-прохода). Без
+  маркера манифест перекачивается заново (валидные файлы пропускаются по
+  SHA1), чтобы починить оборванную установку/права.
 - Classpath: порядок важен; для NeoForge — module path.
 - Пути с пробелами/кириллицей; Windows-разделители закладывать сразу.
 - Докачка: проверять SHA1, не доверять размеру файла.
@@ -434,6 +440,19 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - `grabToImage` у `ApplicationWindow.contentItem` падает с «item has no QML
   engine»; для скриншотов снимать `stage` (Item с фоном+shell), что и делает
   `RUNA_SCREENSHOT`.
+- GUI-бинарник `runa-gui` динамически линкуется с системным Qt 6 (13
+  `libQt6*.so.6`) и берёт QML-модули из системного каталога; Qt в бинарь не
+  бандлится. Сборка идёт на Arch с Qt 6.12 → в бинарнике символы с версией
+  `Qt_6.12`; на системах с более старым Qt (Mint 21/22 = Qt 6.2/6.4) он падает
+  (`libQt6QuickControls2.so.6: cannot open...` без пакетов, затем
+  `version 'Qt_6.12' not found`) — лечится сборкой из исходников под Qt
+  дистрибутива или отдельным Qt ≥ требуемой. Проверка зависимостей —
+  `scripts/gui-deps.sh` (ldd + `readelf -V` по `Qt_6.x` + QML-модули
+  QtQuick/Controls/... + подсказки пакетов apt/pacman/dnf/zypper); её
+  обязательно запускают `install.sh` и `scripts/install.sh` при установке GUI,
+  а `build.sh --bundle` кладёт `gui-deps.sh` в релиз и SHA256SUMS. В
+  `scripts/install.sh` при отсутствии `gui-deps.sh` (старый релиз) остаётся
+  fallback по `ldd`. При правке списка QML-импортов обновлять `QML_MODULES`.
 - Шрифт Manrope регистрируется в C++ (`QFontDatabase`, `runa_boot.cpp`) и
   ставится дефолтным через `QGuiApplication::setFont`; в QML `font.family` не
   задавать.
@@ -693,7 +712,7 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - **Не нарушать правила `cxx-qt` из раздела 11:** не называть методы `setX` (конфликт с сеттерами `#[qproperty]`) и избегать самопривязок в делегатах (`installed: installed`).
 - **Не менять систему сборки:** GUI собирается строго через `cargo` + `gui/build.rs` (`cxx-qt-build`), без CMake и `.pro`-файлов.
 
-### Статус ремейка (GUI 0.1.9, зима 2026)
+### Статус ремейка (GUI 0.1.10, зима 2026)
 
 Сделано (проверено скриншотами `RUNA_SCREENSHOT` на offscreen и живым
 запуском под Hyprland/Wayland):

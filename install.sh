@@ -121,6 +121,10 @@ if [[ "$INSTALL_HELPER" -eq 1 && ! -x "$SRC_HELPER" ]]; then
     exit 1
 fi
 
+if [[ -f "$ROOT/scripts/gui-deps.sh" ]]; then
+    bash "$ROOT/scripts/gui-deps.sh" "$SRC_GUI" || true
+fi
+
 echo "==> installing binaries to $BIN_DIR"
 prefix_install 0755 "$SRC_CLI" "$CLI_BIN"
 prefix_install 0755 "$SRC_GUI" "$GUI_BIN"
