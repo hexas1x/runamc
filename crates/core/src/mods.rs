@@ -3,7 +3,7 @@
 //! Only the official API is used: `https://api.modrinth.com/v2`. Files go
 //! straight into `<build>/mods` and are verified by SHA1.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
@@ -154,14 +154,32 @@ pub async fn install(
     instance: &Instance,
     project: &str,
 ) -> Result<InstalledMod> {
-    let category = require_loader(instance.loader)?;
+    install_into(
+        client,
+        &instance.version,
+        instance.loader,
+        &instance.mods_dir(root),
+        project,
+    )
+    .await
+}
+
+/// Download a mod into an explicit `mods/` folder (builds, servers, …).
+pub async fn install_into(
+    client: &Client,
+    mc_version: &str,
+    loader: Loader,
+    mods_dir: &Path,
+    project: &str,
+) -> Result<InstalledMod> {
+    let category = require_loader(loader)?;
     let url = format!("{API}/project/{project}/version");
     let loaders = format!("[\"{category}\"]");
 
     let versions = client
         .get(&url)
         .query(&[
-            ("game_versions", format!("[\"{}\"]", instance.version)),
+            ("game_versions", format!("[\"{mc_version}\"]")),
             ("loaders", loaders),
         ])
         .send()
@@ -176,7 +194,7 @@ pub async fn install(
     let version = versions
         .into_iter()
         .next()
-        .with_context(|| format!("{project} has no build for {}", instance.version))?;
+        .with_context(|| format!("{project} has no build for {mc_version}"))?;
 
     let file = version
         .files
@@ -189,7 +207,7 @@ pub async fn install(
         bail!("{project} file is not a jar: {}", file.filename);
     }
 
-    let dest = instance.mods_dir(root).join(&file.filename);
+    let dest = mods_dir.join(&file.filename);
     let task = DownloadTask {
         url: file.url.clone(),
         dest: dest.clone(),
@@ -208,8 +226,11 @@ pub async fn install(
 
 /// Mods currently present in the build folder (`.jar` files only).
 pub fn list(root: &RootPaths, instance: &Instance) -> Result<Vec<String>> {
-    let dir = instance.mods_dir(root);
-    let entries = match std::fs::read_dir(&dir) {
+    list_dir(&instance.mods_dir(root))
+}
+
+pub fn list_dir(dir: &Path) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(|| format!("read {}", dir.display())),
@@ -230,7 +251,11 @@ pub fn install_file(
     instance: &Instance,
     source: &std::path::Path,
 ) -> Result<String> {
-    require_loader(instance.loader)?;
+    install_file_into(instance.loader, &instance.mods_dir(root), source)
+}
+
+pub fn install_file_into(loader: Loader, dir: &Path, source: &Path) -> Result<String> {
+    require_loader(loader)?;
     let file_name = source
         .file_name()
         .and_then(|name| name.to_str())
@@ -239,8 +264,7 @@ pub fn install_file(
         bail!("mod file must be a .jar: {file_name}");
     }
 
-    let dir = instance.mods_dir(root);
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let dest = dir.join(file_name);
     if dest != source {
         std::fs::copy(source, &dest)
@@ -251,10 +275,14 @@ pub fn install_file(
 
 /// Remove a mod by file name (must stay inside `mods/`).
 pub fn remove(root: &RootPaths, instance: &Instance, file: &str) -> Result<()> {
+    remove_in(&instance.mods_dir(root), file)
+}
+
+pub fn remove_in(dir: &Path, file: &str) -> Result<()> {
     if file.contains('/') || file.contains('\\') || file.contains("..") {
         bail!("invalid mod file name: {file}");
     }
-    let path = instance.mods_dir(root).join(file);
+    let path = dir.join(file);
     std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))
 }
 

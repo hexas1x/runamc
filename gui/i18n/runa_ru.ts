@@ -845,6 +845,10 @@
         <translation>Друзья</translation>
     </message>
     <message>
+        <source>Servers</source>
+        <translation>Сервера</translation>
+    </message>
+    <message>
         <location filename="../qml/Main.qml" line="26"/>
         <location filename="../qml/Main.qml" line="379"/>
         <source>Settings</source>
@@ -1346,6 +1350,477 @@ Select several mods and install them at once.</source>
     <message>
         <source>OFFLINE MINECRAFT LAUNCHER</source>
         <translation>ОФФЛАЙН-ЛАУНЧЕР MINECRAFT</translation>
+    </message>
+</context>
+<context>
+    <name>ServersPage</name>
+    <message>
+        <source>Command, e.g. list, say hello, op Steve, stop</source>
+        <translation>Команда, например list, say hello, op Steve, stop</translation>
+    </message>
+    <message>
+        <source>Server was started outside Runa — console input is unavailable</source>
+        <translation>Сервер запущен вне Runa — ввод команд недоступен</translation>
+    </message>
+    <message>
+        <source>Start the server from Runa to use the console</source>
+        <translation>Запустите сервер из Runa, чтобы использовать консоль</translation>
+    </message>
+    <message>
+        <source>Enter a server name</source>
+        <translation>Введите имя сервера</translation>
+    </message>
+    <message>
+        <source>Select a Minecraft version</source>
+        <translation>Выберите версию Minecraft</translation>
+    </message>
+    <message>
+        <source>Port must be in range 1..65535</source>
+        <translation>Порт должен быть в диапазоне 1..65535</translation>
+    </message>
+    <message>
+        <source>Memory must be a positive number of MiB</source>
+        <translation>Память должна быть положительным числом МиБ</translation>
+    </message>
+    <message>
+        <source>Enter the server folder path</source>
+        <translation>Введите путь к папке сервера</translation>
+    </message>
+    <message>
+        <source>Accept the Minecraft EULA before starting the server</source>
+        <translation>Примите Minecraft EULA перед запуском сервера</translation>
+    </message>
+    <message>
+        <source>Enter a search query</source>
+        <translation>Введите поисковый запрос</translation>
+    </message>
+    <message>
+        <source>Vanilla servers do not load mods — use NeoForge</source>
+        <translation>Ванильные серверы не загружают моды — используйте NeoForge</translation>
+    </message>
+    <message>
+        <source>Enter the path to a .jar file</source>
+        <translation>Введите путь к файлу .jar</translation>
+    </message>
+    <message>
+        <source>Servers</source>
+        <translation>Сервера</translation>
+    </message>
+    <message>
+        <source>1 server</source>
+        <translation>1 сервер</translation>
+    </message>
+    <message>
+        <source>%1 servers</source>
+        <translation>Серверов: %1</translation>
+    </message>
+    <message>
+        <source>RUNNING</source>
+        <translation>ЗАПУЩЕН</translation>
+    </message>
+    <message>
+        <source>Dedicated Minecraft servers with live console, mods and ZeroTier networking</source>
+        <translation>Выделенные серверы Minecraft с живой консолью, модами и сетью ZeroTier</translation>
+    </message>
+    <message>
+        <source>Import</source>
+        <translation>Импорт</translation>
+    </message>
+    <message>
+        <source>New server</source>
+        <translation>Новый сервер</translation>
+    </message>
+    <message>
+        <source>No local servers yet</source>
+        <translation>Локальных серверов пока нет</translation>
+    </message>
+    <message>
+        <source>Create a new server with automatic Java and files, or import an existing server folder.</source>
+        <translation>Создайте новый сервер с автоматической загрузкой Java и файлов или импортируйте существующую папку.</translation>
+    </message>
+    <message>
+        <source>Create server</source>
+        <translation>Создать сервер</translation>
+    </message>
+    <message>
+        <source>Import folder</source>
+        <translation>Импортировать папку</translation>
+    </message>
+    <message>
+        <source>Your servers</source>
+        <translation>Ваши серверы</translation>
+    </message>
+    <message>
+        <source>Running · :%1</source>
+        <translation>Запущен · :%1</translation>
+    </message>
+    <message>
+        <source>Port %1</source>
+        <translation>Порт %1</translation>
+    </message>
+    <message>
+        <source>%1 MiB</source>
+        <translation>%1 МиБ</translation>
+    </message>
+    <message>
+        <source>Select a server</source>
+        <translation>Выберите сервер</translation>
+    </message>
+    <message>
+        <source>BUSY</source>
+        <translation>ЗАНЯТ</translation>
+    </message>
+    <message>
+        <source>STOPPED</source>
+        <translation>ОСТАНОВЛЕН</translation>
+    </message>
+    <message>
+        <source>PID %1</source>
+        <translation>PID %1</translation>
+    </message>
+    <message>
+        <source>Files installed</source>
+        <translation>Файлы установлены</translation>
+    </message>
+    <message>
+        <source>Not installed</source>
+        <translation>Не установлен</translation>
+    </message>
+    <message>
+        <source>%1 MiB RAM</source>
+        <translation>%1 МиБ ОЗУ</translation>
+    </message>
+    <message>
+        <source>EULA accepted</source>
+        <translation>EULA принята</translation>
+    </message>
+    <message>
+        <source>EULA not accepted</source>
+        <translation>EULA не принята</translation>
+    </message>
+    <message>
+        <source>Network rules active · :%1</source>
+        <translation>Правила сети активны · :%1</translation>
+    </message>
+    <message>
+        <source>Rule is for port %1 — update it</source>
+        <translation>Правило для порта %1 — обновите его</translation>
+    </message>
+    <message>
+        <source>Start</source>
+        <translation>Запустить</translation>
+    </message>
+    <message>
+        <source>Install &amp; start</source>
+        <translation>Установить и запустить</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Остановить</translation>
+    </message>
+    <message>
+        <source>Install files</source>
+        <translation>Установить файлы</translation>
+    </message>
+    <message>
+        <source>Mods</source>
+        <translation>Моды</translation>
+    </message>
+    <message>
+        <source>Network</source>
+        <translation>Сеть</translation>
+    </message>
+    <message>
+        <source>Folder</source>
+        <translation>Папка</translation>
+    </message>
+    <message>
+        <source>Accept EULA</source>
+        <translation>Принять EULA</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>Удалить</translation>
+    </message>
+    <message>
+        <source>Server console</source>
+        <translation>Консоль сервера</translation>
+    </message>
+    <message>
+        <source>interactive</source>
+        <translation>интерактивна</translation>
+    </message>
+    <message>
+        <source>log only</source>
+        <translation>только лог</translation>
+    </message>
+    <message>
+        <source>waiting for start</source>
+        <translation>ожидает запуска</translation>
+    </message>
+    <message>
+        <source>Copy log</source>
+        <translation>Копировать лог</translation>
+    </message>
+    <message>
+        <source>Server log copied</source>
+        <translation>Лог сервера скопирован</translation>
+    </message>
+    <message>
+        <source>The server log will appear here after start.</source>
+        <translation>Лог сервера появится здесь после запуска.</translation>
+    </message>
+    <message>
+        <source>Send</source>
+        <translation>Отправить</translation>
+    </message>
+    <message>
+        <source>A dedicated Minecraft server folder will be created automatically</source>
+        <translation>Папка выделенного сервера Minecraft будет создана автоматически</translation>
+    </message>
+    <message>
+        <source>Create</source>
+        <translation>Создать</translation>
+    </message>
+    <message>
+        <source>Server name</source>
+        <translation>Имя сервера</translation>
+    </message>
+    <message>
+        <source>Minecraft version</source>
+        <translation>Версия Minecraft</translation>
+    </message>
+    <message>
+        <source>Loading version list…</source>
+        <translation>Загрузка списка версий…</translation>
+    </message>
+    <message>
+        <source>Loader</source>
+        <translation>Загрузчик</translation>
+    </message>
+    <message>
+        <source>NeoForge version (empty = latest)</source>
+        <translation>Версия NeoForge (пусто = последняя)</translation>
+    </message>
+    <message>
+        <source>Port (25565)</source>
+        <translation>Порт (25565)</translation>
+    </message>
+    <message>
+        <source>Memory, MiB (2048)</source>
+        <translation>Память, МиБ (2048)</translation>
+    </message>
+    <message>
+        <source>Accept Minecraft EULA</source>
+        <translation>Принять Minecraft EULA</translation>
+    </message>
+    <message>
+        <source>Writes eula=true into the server folder; required to start</source>
+        <translation>Запишет eula=true в папку сервера; обязательно для запуска</translation>
+    </message>
+    <message>
+        <source>Install files right away</source>
+        <translation>Установить файлы сразу</translation>
+    </message>
+    <message>
+        <source>Downloads Java runtime, server jar or NeoForge in the background</source>
+        <translation>Скачает Java runtime, server.jar или NeoForge в фоне</translation>
+    </message>
+    <message>
+        <source>Import server</source>
+        <translation>Импорт сервера</translation>
+    </message>
+    <message>
+        <source>Attach an existing server folder without overwriting its files</source>
+        <translation>Подключить существующую папку сервера без перезаписи файлов</translation>
+    </message>
+    <message>
+        <source>Server name in Runa</source>
+        <translation>Имя сервера в Runa</translation>
+    </message>
+    <message>
+        <source>Path to server folder</source>
+        <translation>Путь к папке сервера</translation>
+    </message>
+    <message>
+        <source>Minecraft version (auto)</source>
+        <translation>Версия Minecraft (авто)</translation>
+    </message>
+    <message>
+        <source>Auto</source>
+        <translation>Авто</translation>
+    </message>
+    <message>
+        <source>NeoForge version (auto)</source>
+        <translation>Версия NeoForge (авто)</translation>
+    </message>
+    <message>
+        <source>Port (from server.properties)</source>
+        <translation>Порт (из server.properties)</translation>
+    </message>
+    <message>
+        <source>Empty fields are detected from the folder: server.properties, NeoForge libraries and version files.</source>
+        <translation>Пустые поля определяются по папке: server.properties, библиотеки NeoForge и файлы версии.</translation>
+    </message>
+    <message>
+        <source>Remove server?</source>
+        <translation>Удалить сервер?</translation>
+    </message>
+    <message>
+        <source>Choose whether the server files should stay on disk</source>
+        <translation>Выберите, останутся ли файлы сервера на диске</translation>
+    </message>
+    <message>
+        <source>Delete server folder and all files</source>
+        <translation>Удалить папку сервера и все файлы</translation>
+    </message>
+    <message>
+        <source>Worlds, mods, logs and configuration will be permanently deleted.</source>
+        <translation>Миры, моды, логи и конфигурация будут удалены безвозвратно.</translation>
+    </message>
+    <message>
+        <source>Only Runa metadata is removed; worlds, mods and configuration stay on disk.</source>
+        <translation>Удаляются только метаданные Runa; миры, моды и конфигурация остаются на диске.</translation>
+    </message>
+    <message>
+        <source>Start server</source>
+        <translation>Запуск сервера</translation>
+    </message>
+    <message>
+        <source>Memory limit (MiB)</source>
+        <translation>Лимит памяти (МиБ)</translation>
+    </message>
+    <message>
+        <source>2048</source>
+        <translation>2048</translation>
+    </message>
+    <message>
+        <source>Prepare Runa network before start</source>
+        <translation>Подготовить сеть Runa перед запуском</translation>
+    </message>
+    <message>
+        <source>ZeroTier network %1 · opens TCP %2 for friends (pkexec)</source>
+        <translation>Сеть ZeroTier %1 · откроет TCP %2 для друзей (pkexec)</translation>
+    </message>
+    <message>
+        <source>No ZeroTier network selected yet — configure it in Friends first</source>
+        <translation>Сеть ZeroTier ещё не выбрана — сначала настройте её в «Друзьях»</translation>
+    </message>
+    <message>
+        <source>If files are missing, Runa downloads Java and the server automatically. Output is streamed into the live console.</source>
+        <translation>Если файлов нет, Runa сама скачает Java и сервер. Вывод транслируется в живую консоль.</translation>
+    </message>
+    <message>
+        <source>Server mods</source>
+        <translation>Моды сервера</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Закрыть</translation>
+    </message>
+    <message>
+        <source>Search Modrinth mods for Minecraft %1</source>
+        <translation>Поиск модов Modrinth для Minecraft %1</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>Найти</translation>
+    </message>
+    <message>
+        <source>This is a vanilla server: mods need NeoForge. You can still manage local .jar files.</source>
+        <translation>Это ванильный сервер: для модов нужен NeoForge. Локальными .jar всё ещё можно управлять.</translation>
+    </message>
+    <message>
+        <source>Modrinth</source>
+        <translation>Modrinth</translation>
+    </message>
+    <message>
+        <source>%1 downloads</source>
+        <translation>Загрузок: %1</translation>
+    </message>
+    <message>
+        <source>Install</source>
+        <translation>Установить</translation>
+    </message>
+    <message>
+        <source>Search Modrinth for mods compatible with this server</source>
+        <translation>Найдите в Modrinth моды, совместимые с этим сервером</translation>
+    </message>
+    <message>
+        <source>Installed (%1)</source>
+        <translation>Установлено (%1)</translation>
+    </message>
+    <message>
+        <source>No mods installed</source>
+        <translation>Моды не установлены</translation>
+    </message>
+    <message>
+        <source>/path/to/mod.jar</source>
+        <translation>/путь/к/моду.jar</translation>
+    </message>
+    <message>
+        <source>Add</source>
+        <translation>Добавить</translation>
+    </message>
+    <message>
+        <source>Restart the server to load mod changes.</source>
+        <translation>Перезапустите сервер, чтобы применить изменения модов.</translation>
+    </message>
+    <message>
+        <source>Server network and firewall</source>
+        <translation>Сеть сервера и фаервол</translation>
+    </message>
+    <message>
+        <source>Prepare rules</source>
+        <translation>Подготовить правила</translation>
+    </message>
+    <message>
+        <source>Runa rules are active for TCP %1</source>
+        <translation>Правила Runa активны для TCP %1</translation>
+    </message>
+    <message>
+        <source>Runa rules are set for TCP %1, server uses %2</source>
+        <translation>Правила Runa настроены на TCP %1, сервер использует %2</translation>
+    </message>
+    <message>
+        <source>Runa firewall rules are not applied</source>
+        <translation>Правила фаервола Runa не применены</translation>
+    </message>
+    <message>
+        <source>ZeroTier network %1 · interface %2</source>
+        <translation>Сеть ZeroTier %1 · интерфейс %2</translation>
+    </message>
+    <message>
+        <source>ZeroTier creates a private network without port forwarding</source>
+        <translation>ZeroTier создаёт приватную сеть без проброса портов</translation>
+    </message>
+    <message>
+        <source>Runa opens only the Minecraft TCP port on the ZeroTier interface, keeps other incoming traffic blocked and prevents internet exposure. Administrator rights are requested via polkit (pkexec).</source>
+        <translation>Runa открывает только TCP-порт Minecraft на интерфейсе ZeroTier, блокирует остальной входящий трафик и не открывает сервер в интернет. Права администратора запрашиваются через polkit (pkexec).</translation>
+    </message>
+    <message>
+        <source>ZeroTier network ID (optional)</source>
+        <translation>ID сети ZeroTier (необязательно)</translation>
+    </message>
+    <message>
+        <source>16 hex characters; defaults to Friends settings</source>
+        <translation>16 hex-символов; по умолчанию из настроек «Друзей»</translation>
+    </message>
+    <message>
+        <source>TCP port (optional)</source>
+        <translation>TCP-порт (необязательно)</translation>
+    </message>
+    <message>
+        <source>Defaults to server port %1</source>
+        <translation>По умолчанию порт сервера %1</translation>
+    </message>
+    <message>
+        <source>Remove Runa rules</source>
+        <translation>Убрать правила Runa</translation>
+    </message>
+    <message>
+        <source>Friends also require this PC and the friend to be in the same network</source>
+        <translation>Для «Друзей» также нужно, чтобы этот ПК и друг были в одной сети</translation>
     </message>
 </context>
 </TS>

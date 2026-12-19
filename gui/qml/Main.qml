@@ -27,8 +27,8 @@ ApplicationWindow {
     property bool bootSplash: false
     property bool shellRevealed: false
 
-    readonly property var pageIds: ["home", "library", "mods", "friends", "settings"]
-    readonly property var pageNames: [qsTr("Home"), qsTr("Builds"), qsTr("Mods"), qsTr("Friends"), qsTr("Settings")]
+    readonly property var pageIds: ["home", "library", "mods", "friends", "servers", "settings"]
+    readonly property var pageNames: [qsTr("Home"), qsTr("Builds"), qsTr("Mods"), qsTr("Friends"), qsTr("Servers"), qsTr("Settings")]
     readonly property string pageId: pageIds[page]
     readonly property string selectedBuild: api.selectedInstance
     readonly property var build: selectedBuild !== "" ? window.findBuild(selectedBuild) : ({})
@@ -401,6 +401,13 @@ ApplicationWindow {
                     active: window.page === 3
                     onClicked: window.page = 3
                 }
+                RNavItem {
+                    width: parent.width
+                    icon: "server"
+                    label: qsTr("Servers")
+                    active: window.page === 4
+                    onClicked: window.page = 4
+                }
 
                 Text {
                     text: qsTr("APPLICATION")
@@ -416,8 +423,8 @@ ApplicationWindow {
                     width: parent.width
                     icon: "gear"
                     label: qsTr("Settings")
-                    active: window.page === 4
-                    onClicked: window.page = 4
+                    active: window.page === 5
+                    onClicked: window.page = 5
                 }
             }
 
@@ -482,10 +489,10 @@ ApplicationWindow {
                     width: parent.width
                     height: 62
                     radius: Theme.radiusMd
-                    color: profileHover.hovered || window.page === 4
+                    color: profileHover.hovered || window.page === 5
                         ? Theme.surfaceAlt : Theme.surface
                     border.width: 1
-                    border.color: window.page === 4 ? Theme.borderHi : Theme.border
+                    border.color: window.page === 5 ? Theme.borderHi : Theme.border
                     antialiasing: true
                     scale: profileTap.pressed ? 0.97 : (profileHover.hovered ? 1.015 : 1)
 
@@ -548,7 +555,7 @@ ApplicationWindow {
                     }
 
                     HoverHandler { id: profileHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { id: profileTap; onTapped: window.page = 4 }
+                    TapHandler { id: profileTap; onTapped: window.page = 5 }
                 }
 
             }
@@ -648,13 +655,29 @@ ApplicationWindow {
                     }
                 }
 
-                SettingsPage {
+                ServersPage {
+                    id: serversPage
                     anchors.fill: parent
                     api: api
                     app: window
                     visible: opacity > 0.01
                     opacity: window.page === 4 ? 1 : 0
                     enabled: window.page === 4
+                    scale: 0.985 + 0.015 * opacity
+                    transformOrigin: Item.Center
+                    transform: Translate { y: (1 - opacity) * 10 }
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic }
+                    }
+                }
+
+                SettingsPage {
+                    anchors.fill: parent
+                    api: api
+                    app: window
+                    visible: opacity > 0.01
+                    opacity: window.page === 5 ? 1 : 0
+                    enabled: window.page === 5
                     scale: 0.985 + 0.015 * opacity
                     transformOrigin: Item.Center
                     transform: Translate { y: (1 - opacity) * 10 }
@@ -1069,6 +1092,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+3"; onActivated: window.page = 2 }
     Shortcut { sequence: "Ctrl+4"; onActivated: window.page = 3 }
     Shortcut { sequence: "Ctrl+5"; onActivated: window.page = 4 }
+    Shortcut { sequence: "Ctrl+6"; onActivated: window.page = 5 }
     Shortcut {
         sequence: "Ctrl+L"
         onActivated: window.logOpen = window.logOpen === "log" ? "" : "log"
@@ -1112,7 +1136,29 @@ ApplicationWindow {
         else if (api.startPage === "remove")
             window.confirmRemove(api.selectedInstance);
         else if (api.startPage === "toast")
-            window.toast(qsTr("Settings saved"));
+            window.toast(qsTr("Settings saved"))
+        else if (api.startPage === "server-create"
+                 || api.startPage === "server-import"
+                 || api.startPage === "server-remove"
+                 || api.startPage === "server-mods"
+                 || api.startPage === "server-net"
+                 || api.startPage === "server-start") {
+            window.page = 4;
+            Qt.callLater(function () {
+                if (api.startPage === "server-create")
+                    serversPage.openCreate();
+                else if (api.startPage === "server-import")
+                    serversPage.openImport();
+                else if (api.startPage === "server-remove")
+                    serversPage.openRemove();
+                else if (api.startPage === "server-mods")
+                    serversPage.openMods();
+                else if (api.startPage === "server-net")
+                    serversPage.openNet();
+                else if (api.startPage === "server-start")
+                    serversPage.openStart();
+            });
+        }
         if (window.versionChoices.length === 0)
             api.refresh();
     }

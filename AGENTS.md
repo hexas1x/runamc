@@ -36,7 +36,7 @@ Runa — независимый **оффлайн-лаунчер Minecraft** бе
 - GUI — отдельный продукт: `runa-core`/`runa-cli` не зависят от Tauri и
   GUI-крейтов. GUI линкует `runa-core`; CLI по возможности отдаёт `--json`.
 
-## 3. Структура (file map)
+## 3. Структура
 
 ```
 runa/
@@ -67,7 +67,8 @@ runa/
 │   │   └── src/main.rs     # clap-каркас, подкоманда info
 │   └── net-helper/         # [x] привилегированный helper (pkexec)
 │       ├── Cargo.toml
-│       └── src/main.rs     # status/join/prepare/update-port/reset/grant-access + nftables/откат
+│       └── src/main.rs     # status/join/prepare/update-port/unprepare/reset/grant-access
+│                           # + nftables/firewalld/ufw/iptables rules for zt* interface
 ├── gui/                    # опциональный GUI (не член workspace, свой Cargo.lock)
 │   ├── Cargo.toml          # cxx-qt 0.10 + Qt 6, path-dep на runa-core
 │   ├── build.rs            # QmlModule "Runa": список всех qml-файлов + backend.rs,
@@ -80,6 +81,7 @@ runa/
 │   │   ├── LibraryPage.qml # сетка сборок, поиск, тулбар выбранной сборки
 │   │   ├── ModsPage.qml    # Modrinth: поиск/установка/удаление (см. §15)
 │   │   ├── FriendsPage.qml # ZeroTier-вкладка (2048 строк логики + новый UI)
+│   │   ├── ServersPage.qml # локальные серверы: список, консоль, моды, сеть, диалоги
 │   │   ├── SettingsPage.qml# профиль, память, потоки, окно, загрузки, акцент,
 │   │   │                   # переключатель анимации запуска
 │   │   ├── RButton/RIconButton/RTextField/RSwitch/RSlider/RCard/RBadge,
@@ -94,7 +96,7 @@ runa/
 └── (GUI ставится отдельно: ./build.sh --gui → dist/runa-gui)
 ```
 
-### Модули `runa-core` (по мере M1)
+### Модули `runa-core`
 
 ```
 src/
@@ -110,9 +112,10 @@ src/
 │   └── library.rs  [x] maven-координаты, natives, classifiers
 ├── config.rs       [x] общий конфиг CLI+GUI в $XDG_CONFIG_HOME/runa/config.json
 ├── instance.rs     [x] сборки: CRUD, папка сборки, план ваниль/NeoForge
+├── server.rs       [x] локальные серверы: CRUD/импорт, prepare, foreground/--detach/managed-сеанс, stop/status, порт, сеть
 ├── mods.rs         [x] Modrinth: поиск, установка по slug, список/удаление
 ├── net.rs          [x] ZeroTier: статус, сети, IP, PRIVATE/PUBLIC, маршруты,
-│                           helper-отчёт, servers.json, Open to LAN порт (M6)
+│                           helper-отчёт (nft+firewalls), servers.json, Open to LAN порт (M6)
 ├── download.rs     [x] DownloadTask + SHA1/докачка/параллельность
 ├── assets.rs       [x] asset index + objects
 ├── java.rs         [x] Mojang java-runtime: выбор, скачивание, распаковка
@@ -150,8 +153,10 @@ zerotierAutoPrepare`. CLI: `runa config [--json]`,
 
 **Данные:** `$XDG_DATA_HOME/runa` (`~/.local/share/runa`), переопределяется
 `root` в конфиге или `--root`. Внутри: `versions/`, `libraries/`, `assets/`,
-`runtime/`, `logs/`, `instances/<имя сборки>/`, `servers.json` (сохранённые
-сервера «Друзей»).
+`runtime/`, `logs/`, `instances/<имя сборки>/`, `servers/<имя сервера>/`,
+`installers/`, `servers.json` (сохранённые сервера «Друзей» — историческое
+имя для ZeroTier-подключений), `server-registry.json` (реестр локальных
+серверов Runa: имя → путь).
 
 **Сборки (Prism-style):** `runa instance list|new|info|remove|launch|mods`,
 `runa instance new <name> --version <mc> [--loader vanilla|neoforge]
@@ -165,7 +170,30 @@ version, loader, loaderVersion). Миры/моды удаляются вмест
 GUI интегрируется через `runa_core::launcher::Launcher` / `instance` /
 `mods` (линковка библиотеки, не CLI-запросы).
 
-## 4. Пайплайн установки и запуска (ваниль)
+**Локальные серверы (ядро + CLI, GUI позже):** `runa server list|new|import|info|remove|start|stop|status|mods`.
+- Автосоздание: `runa server new <name> --version <mc> [--loader vanilla|neoforge]
+  [--loader-version V] [--port 25565] [--memory 2048] [--no-install]`
+  → `<data root>/servers/<name>/` с `server.properties`, `eula.txt` (только после
+  ответа `y` на консольный вопрос про Minecraft EULA), `mods/`, `runa-server.json`.
+- Импорт существующей папки: `runa server import <name> <path> [--version …]
+  [--loader …] [--loader-version …] [--port …] [--memory …]` — определяет порт
+  из `server.properties`, NeoForge по `libraries/net/neoforged/neoforge/<v>/unix_args.txt`,
+  пишет `runa-server.json` в папку и регистрирует путь в `<data root>/server-registry.json`;
+  файлы существующего сервера не перезаписываются (кроме метаданных).
+- Запуск: `runa server start <name> [--memory N] [--detach] [--net]`
+  (foreground: stdin/stdout/stderr в терминал + `<server>/logs/runa-server.log`;
+  `--detach`: PID в `<server>/.runa-server.pid`, лог в файл; `--net` обновляет
+  nft-правило Runa под фактический порт сервера). `runa server stop <name>`,
+  `runa server status <name> [--json]`, `runa server info <name> [--json]`.
+- Установка: vanilla `downloads.server` из version JSON → `server.jar` с SHA1;
+  NeoForge — installer `--installServer`, запуск через
+  `@libraries/net/neoforged/neoforge/<v>/unix_args.txt nogui`, Java из runtime
+  по `javaVersion`.
+- Моды сервера: `runa server mods <name> list|search <q>|add <slug>|add-file <path>|remove <file>|dir`
+  (Modrinth; vanilla → понятная ошибка, нужен лоадер).
+- GUI-поддержка серверов — следующим этапом; сейчас ядро + CLI.
+
+## 4. Установка и запуск (ваниль)
 
 1. **Аккаунт**: `name` → `uuid = UUID::new_v3(NAMESPACE_OID, "OfflinePlayer:<name>")`.
 2. **Манифест**: `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
@@ -244,7 +272,8 @@ NeoForge добавляет `${library_directory}` и `-DlegacyClassPath`; со�
 7. **Позже**: нативные processors вместо shell-out (полный контроль, оффлайн).
 
 Реализовано в `loader/neoforge.rs`: `list_versions`, `resolve_loader`,
-`merge`, `install_stack`, `plan`. Готчи:
+`merge`, `install_stack`, `plan`, `install_server` (headless `--installServer`
+в папку сервера). Готчи:
 - Установщику нужен `launcher_profiles.json` в корне — создаём минимальный.
 - Версия после установки: `neoforge-<loader>`, `inheritsFrom` → ваниль.
 - Установщик запускается из `installers/` (лог не пачкает cwd).
@@ -285,15 +314,28 @@ cargo run -p runa-cli -- info # запуск из исходников
 (cd gui && cargo build --release)  # только GUI
 ./dist/runa-gui              # GUI; RUNA_ROOT=... — каталог данных
 ./dist/runa-gui 1.21.4 --user Steve --no-assets  # авто-старт версии (отладка)
+# серверы (ядро + CLI):
+runa server new modded --version 1.21.1 --loader neoforge
+runa server net modded
+runa server start modded --detach --net
+runa server status modded
+runa server net modded --remove
+runa net unprepare
+runa server stop modded
+runa server import old ~/mc-server-1.20.1 --version 1.20.1
+runa server mods modded add jei
+# порт из лога сервера обновляет config.zerotierPort и nft-правило сам;
+# в detached-режиме watcher пишет server/logs/runa-port-watch.log
 # отладочный скриншот страницы (offscreen, сам сохраняет PNG и выходит):
 QT_QPA_PLATFORM=offscreen RUNA_PAGE=settings RUNA_SCROLL=560 \
   RUNA_SCREENSHOT=/tmp/runa-settings.png ./dist/runa-gui
 ```
 
-`RUNA_PAGE`: `home|library|mods|mods-installed|friends|settings|create|log|remove|toast|splash`; `RUNA_SCROLL` —
+`RUNA_PAGE`: `home|library|mods|mods-installed|friends|servers|server-create|server-import|server-remove|server-mods|server-net|server-start|settings|create|log|remove|toast|splash`; `RUNA_SCROLL` —
 стартовый `contentY` (страницы на Flickable), `RUNA_SCREENSHOT` — путь PNG,
 `RUNA_SCREENSHOT_AT` — задержка снимка в мс (по умолчанию 1400).
-`RUNA_PAGE=create` открывает диалог создания сборки. При ошибках QML запускать с
+`RUNA_PAGE=create` открывает диалог создания сборки, `server-*` — вкладку
+«Сервера» с соответствующим диалогом. При ошибках QML запускать с
 `QT_FORCE_STDERR_LOGGING=1` (без него предупреждения движка могут не попасть в
 stderr).
 
@@ -358,8 +400,6 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
       конфиг `$XDG_CONFIG_HOME/runa/config.json` (файл `gui.json` удалён).
       Проверено: NeoForge 21.4.161 из GUI с `-Xmx8192M` дошёл до
       `Setting user`, LWJGL 3.3.3.
-      **Текущий GUI — прототип**, не финал: иконки и i18n отложены до
-      финального ремейка (M7).
 - [ ] **M4 — Fabric/Forge**, импорт `.minecraft`, portable-режим.
   - [x] XDG-пути + общий конфиг CLI/GUI (`~/.config/runa/config.json`)
   - [x] сборки (`instance.rs`): папка на сборку, лоадер, запуск
@@ -377,13 +417,21 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   - [x] автоподхват порта Open to LAN и обновление правила
   - [x] CLI `runa net status|join|prepare|update-port|reset`
   - [ ] позже: Central API, Windows/macOS, D-Bus polkit-action
-- [ ] **M7 — финальный ремейк GUI**: новая архитектура интерфейса поверх
-      `runa-core` по стандартам из **раздела 15** (инстансы, профили, моды,
-      «Друзья», i18n, иконки, `Theme.qml`, GPU-анимации). Текущий `gui/`
-      считается черновиком: его QML и часть backend-слоя будут переписаны,
-      API ядра (`Launcher`, `LaunchSettings`, `net`) сохраняется.
+- [x] **M7 — ремейк GUI**: безрамочное окно/титлбар/сайдбар, токены `Theme`,
+      компонентный кит, страницы `HomePage`/`LibraryPage`/`ModsPage`/
+      `FriendsPage`/`SettingsPage`, i18n, `RSplash.qml`; стандарты для любых
+      будущих изменений GUI — §15.
+- [x] **Локальные серверы (ядро + CLI + GUI)**: `runa-core::server` +
+      `runa server list|new|import|info|remove|start|stop|status|mods`;
+      автосоздание `<data>/servers/<name>/` и импорт существующей папки
+      (`runa-server.json` + реестр), установка vanilla/NeoForge сервера,
+      foreground-консоль, `--detach`/`stop`/`status`, порт из
+      `server.properties` и обновление nft-правила (`--net`). GUI-вкладка
+      «Сервера»: список, создание/импорт/удаление, запуск/остановка,
+      установка, EULA, живой лог и интерактивная консоль, моды Modrinth и
+      локальные `.jar`, диалог сети/фаервола.
 
-## 11. Ловушки (чеклист)
+## 11. Ловушки
 
 - `rules`: `os.name` = `windows|osx|linux`, `os.arch`, `os.version` — **regex**,
   `features` (в MVP все false, кроме, возможно, custom resolution).
@@ -463,10 +511,49 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   при смене языка в настройках тексты останутся на старом языке. После
   `apply_language` GUI заново запускает `refresh_net`, чтобы пересобрать
   `NetStatus`/`HelperReport` на новом языке.
+- Host firewall: `runa-net-helper` detects firewalld/ufw/iptables/ip6tables; rules
+  are always scoped to the `zt*` ZeroTier interface and queried before adding
+  (`--query-*`, `ufw show added`, `iptables -C`) so `prepare`/`update-port` never
+  duplicate. firewalld gets its own `runa` zone; the previous explicit zone is
+  stored and restored on removal. `unprepare` removes rules without restoring
+  ZeroTier flags; `reset` removes rules and restores flags. iptables is only used
+  when firewalld/ufw are inactive. `runa server net <name>` is the folder-server
+  scoped CLI entry; `server start --net` and the port watcher reuse `prepare`/
+  `update-port`. New helper strings must go through `tr/tf` + `i18n.rs`.
 - M6 helper: без `zerotier-cli`/`nft`/установленного helper статус должен
   показывать понятную ошибку, а не падать; реальные `pkexec`/nftables-проверки
   возможны только в VM с root и ZeroTier. `reset` удаляет только таблицу
   `inet runa_net` и восстанавливает только флаги, изменённые Runa.
+- Серверы: фактический порт всегда из `server.properties` (`effective_port`),
+  метаданные `runa-server.json`, реестр `server-registry.json` (не путать с
+  `servers.json` — это сохранённые адреса «Друзей»). `server new` создаёт
+  `online-mode=false` и спрашивает в консоли «You accept Minecraft EULA? [y/n]»:
+  `y`/`да` пишет `eula.txt` с `eula=true`, иначе сервер всё равно создаётся без EULA; `server import`
+  не перезаписывает `server.properties`, `eula.txt`, миры и моды, но пишет
+  `runa-server.json` в папку. `server remove` без `--files` удаляет только
+  метаданные Runa и регистрацию, с `--files` — всю папку.
+- Серверы: `start` foreground наследует stdin (консоль Minecraft), `--detach`
+  пишет `logs/runa-server.log` и `.runa-server.pid`; `stop` посылает SIGTERM,
+  после `DEFAULT_STOP_TIMEOUT` — SIGKILL; stale PID чистится при следующем
+  старте/status. `--net` вызывает helper `prepare` через `pkexec` и сохраняет
+  `zerotierPort`; без `--net` CLI только предупреждает о расхождении порта.
+- Серверы: ядро (`server::watch_runtime_port`, `apply_opened_port`) следит за
+  `logs/runa-server.log` в foreground и через фоновый процесс `runa server
+  watch` после `--detach`; строки вида `Starting Minecraft server on *:25565`
+  и Open to LAN (`Started serving on …`, `Local game hosted on port …`) парсит
+  `parse_opened_port`. Найденный порт сохраняется в `config.zerotierPort`, а
+  если helper-state `applied` и порт в правиле отличается, ядро вызывает
+  `update-port` через `pkexec` (без ручных `net prepare`/`config set`). Без
+  подготовленной сети (или без `--net`) правило не создаётся само, но конфиг
+  обновляется; ошибка обновления правила печатается предупреждением и не
+  роняет сервер. Watcher detached-режима пишет свой лог в
+  `logs/runa-port-watch.log` и завершается, когда PID сервера пропадает.
+- Серверы: `runa-core::server::prepare` качает Java runtime по `javaVersion`
+  (1.21.1 → `java-runtime-delta`), vanilla `server.jar` с SHA1 или запускает
+  NeoForge `--installServer`; для NeoForge команда идёт через
+  `@libraries/net/neoforged/neoforge/<v>/unix_args.txt`, `-Xmx` ставится после
+  `@user_jvm_args.txt`, чтобы переопределять пользовательскую память.
+  Сетевые тесты установки помечены `#[ignore]`.
 
 ## 12. Окружение
 
@@ -499,8 +586,12 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
    коде пишутся на английском; русский — только как дополнительный перевод
    или для внутренних заметок. Не делать русский основным языком публичных
    изменений.
+9. **GUI — всегда в первую очередь красиво.** Любые изменения и новый GUI-код
+   (окна, вкладки, страницы, диалоги, контролы, состояния) делаются по §15:
+   максимально анимированно, иммерсивно и визуально премиально, а не
+   «рабочий минимум». Сначала красота и анимации, потом остальное.
 
-## 14. M6 — «Друзья» / ZeroTier (MVP Linux реализован)
+## 14. «Друзья» / ZeroTier
 
 Цель: дать играть с друзьями через приватную сеть ZeroTier без проброса
 портов, без публичного IP и без общего аккаунта. ZeroTier — **внешняя
@@ -562,7 +653,10 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - `prepare --network <id> --port <port>` — проверить PRIVATE/OK/IP, выключить
   `allowDefault` и `allowGlobal`, применить правила фаервола.
 - `update-port --port <port>` — обновить порт Minecraft без пересоздания сети.
-- `reset` — удалить таблицу Runa и вернуть настройки, которые меняла Runa.
+- `reset` — удалить таблицу Runa, правила host-фаервола (firewalld/ufw/iptables)
+  и вернуть настройки ZeroTier, которые меняла Runa.
+- `unprepare` — удалить только правила фаервола (nftables + host-фаервол), не трогая
+  флаги ZeroTier; состояние помечается `applied=false`.
 - `grant-access` — выдать вызывающему пользователю (PKEXEC_UID/SUDO_UID)
   постоянное чтение `/var/lib/zerotier-one/authtoken.secret` через
   `setfacl -m u:<uid>:r` (и `x` на каталог, если нужно). Требует root
@@ -576,7 +670,28 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - Изменения атомарные; при ошибке — откат. Действия писать в journald/stdout
   helper, чтобы их можно было проверить.
 
-### Фаервол (Linux, nftables)
+### Фаервол (Linux, nftables + firewalld/ufw/iptables)
+
+- Host firewall detection: `firewall-cmd` (active via `--state`), `ufw` (active via
+  `status`), `iptables`/`ip6tables` (`-S INPUT` has rules or DROP/REJECT policy).
+  `iptables`/`ip6tables` are only considered when firewalld and ufw are inactive,
+  since those managers own the iptables ruleset.
+- `prepare` applies rules to every active firewall strictly for the ZeroTier
+  interface (`zt*`): firewalld gets a dedicated `runa` zone with the interface and
+  `<port>/tcp` added permanently (previous explicit zone remembered in
+  `HelperState.firewalld_previous_zone`); ufw gets
+  `allow in on <zt*> to any port <port> proto tcp`; iptables/ip6tables get
+  `-I INPUT 1 -i <zt*> -p tcp --dport <port> -j ACCEPT`.
+- No duplicates: firewalld uses `--query-interface`/`--query-port`, ufw checks
+  `show added`, iptables uses `-C`. Removing loops iptables `-D` until `-C` fails.
+- `update-port` removes old host-firewall rules for the old port and re-applies for
+  the new one; `unprepare`/`reset` remove all recorded + detected firewall rules
+  and the nft table. Failures roll back nft, host-firewall changes and ZeroTier
+  flags; `firewall_manual` prints manual commands on error.
+- `runa server net <name> [--port] [--network] [--remove] [--json]` is the
+  server-scoped CLI entry for folder servers; `runa net unprepare` (short `-Zo`)
+  removes rules globally without restoring ZeroTier flags. `server start --net`
+  and port watcher go through the same helper `prepare`/`update-port`.
 
 - Отдельная таблица `inet runa_net`, не менять глобальную policy и чужие ruleset.
 - Цепочка input: match `iifname "<zt-if>"`; разрешить `ct state
@@ -676,99 +791,177 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - Не хранить API-токены в открытом конфиге.
 - Не трогать чужие nftables-таблицы и глобальную policy.
 
-## 15. M7 — Дизайн-система и стандарты финального GUI (Qt 6.12 + cxx-qt)
+## 15. GUI
 
-Цель ремейка M7: превратить текущий прототип `gui/` (включая сборки, моды и вкладку «Друзья») в **нативный, быстрый и визуально премиальный интерфейс** в духе современных лаунчеров (чистое игровое лобби, размытие, плавные анимации на GPU) при сохранении лёгкости (< 60 МБ ОЗУ в простое, стабильные 60/120+ FPS на Wayland/NVIDIA) и строгой привязки к `runa-core`.
+**Главное правило:** любой GUI-код и любая его модификация (новые окна, вкладки,
+страницы, диалоги, контролы, состояния, переходы) делаются в первую очередь
+**максимально красиво, анимированно и иммерсивно** — как нативный премиальный
+лаунчер, а не «рабочий минимум». Функциональность и технические ограничения —
+после красоты. Не оставлять временный/простой UI: каждый экран — современное
+игровое лобби с аккуратной типографикой, единым стилем, мягким блюром и
+плавными GPU-анимациями. Лёгкость обязательна: < 60 МБ ОЗУ в простое,
+стабильные 60/120+ FPS на Wayland/NVIDIA.
 
-### Визуальный ориентир и UX
+### Визуальный стиль
 
-- **Композиция лобби (в духе Millida):** безрамочное окно с кастомным заголовком, компактный левый сайдбар («Сборки», «Моды», «Друзья», «Настройки»), главный экран с акцентом на выбранную сборку, фон с мягким блюром и крупную кнопку запуска.
-- **Функциональная чистота (в духе XMCL, без перегруза):** удобный поиск и управление модами (Modrinth), быстрый доступ к папке сборки и читаемый живой лог. Никаких донатных вкладок, валют, лутбоксов, рекламы и телеметрии.
-- **Палитра и поверхности:** тёмная тема (deep charcoal `#121316` / `#1A1C22`), полупрозрачные карточки со скруглением (`radius: 10–16`), тонкие границы (`1px` полупрозрачный контур) и единый акцентный цвет. Все цвета, отступы и тайминги выносить в общий синглтон `Theme.qml`.
+- Безрамочное окно с кастомным титлбаром, компактный левый сайдбар
+  («Сборки», «Моды», «Друзья», «Настройки»), лобби с акцентом на выбранную
+  сборку, крупной кнопкой запуска и фоном с мягким блюром.
+- Тёмная палитра (`#121316` / `#1A1C22`), полупрозрачные карточки, скругления
+  10–16, тонкие `1px` границы, единый акцент. Все цвета, отступы, радиусы,
+  тайминги и пружины — только из синглтона `Theme` (`gui/src/theme.rs`,
+  `Theme.accent` из `config.accent`); не хардкодить цвета и координаты.
+- Никаких системных виджетов без стилизации: кастомные кнопки/поля/карточки
+  на `Rectangle` + `HoverHandler` + `TapHandler` + `Text`; состояния
+  hover/press/focus/checked всегда анимированы.
+- Функциональная чистота: удобный поиск модов (Modrinth), быстрый доступ к
+  папке сборки, читаемый живой лог. Никаких донатных вкладок, валют, лутбоксов,
+  рекламы и телеметрии.
 
-### Делать (стандарты Qt 6.12 и cxx-qt)
+### Qt/QML
 
-1. **Строгий синтаксис Qt 6.12 LTS:**
-   - Использовать импорты без версий: `import QtQuick`, `import QtQuick.Controls`, `import QtQuick.Layouts`, `import QtQuick.Effects`.
-   - Для размытия фона (glassmorphism), теней и свечения использовать `MultiEffect` из `QtQuick.Effects`.
-   - Для адаптивной вёрстки использовать `FlexboxLayout`, `RowLayout` и `ColumnLayout` с `Layout.fillWidth` / `Layout.fillHeight`.
-   - Все новые QML-файлы и ассеты обязательно регистрировать в `gui/build.rs` внутри `QmlModule`.
+- Импорты без версий: `import QtQuick`, `import QtQuick.Controls`,
+  `import QtQuick.Layouts`, `import QtQuick.Effects`. Каждый QML-файл (кроме
+  `Main.qml`, где импорт уже есть) обязан содержать `import Runa 1.0`.
+- Qt 6.12 LTS: `MultiEffect` из `QtQuick.Effects` для блюра/теней/свечения;
+  адаптивность — `FlexboxLayout`/`RowLayout`/`ColumnLayout` с
+  `Layout.fillWidth`/`fillHeight`; только `anchors` и Layouts.
+- Каждый новый `.qml`/ассет регистрировать в `gui/build.rs`
+  (`QmlModule::qml_file`); после добавления — пересборка. При правке списка
+  QML-импортов обновлять `QML_MODULES` в `scripts/gui-deps.sh`.
+- Шрифт Manrope уже в qrc и регистрируется в C++; в QML `font.family` не задавать.
+- cxx-qt: `#[qproperty]` — поля `BackendRust`; методы не называть `setX`; в
+  делегатах избегать самопривязок (`installed: installed` → `isInstalled: installed`).
+- Тяжёлые второстепенные экраны — `Loader` с `asynchronous: true`.
 
-2. **Анимации и кастомные контролы:**
-   - Не оставлять стандартные системные виджеты Qt без стилизации. Собирать кастомные кнопки, поля и карточки на базе `Rectangle` + `HoverHandler` + `TapHandler` + `Text`.
-   - Любое взаимодействие (наведение, нажатие, переключение вкладок, появление модалок) сопровождать плавными GPU-анимациями: `Behavior on`, `NumberAnimation` (`150–250 мс`, `Easing.OutCubic`) или `SpringAnimation` для индикатора активной вкладки.
-   - Для второстепенных тяжелых экранов использовать `Loader` с `asynchronous: true`, чтобы окно лаунчера открывалось мгновенно.
+### Анимации
 
-3. **Производительность и граница Rust ↔ QML:**
-   - QML — исключительно декларативный слой отображения. Вся работа с сетью, файлами, Modrinth API, ZeroTier (`net-helper`) и запуском JVM остаётся в `runa-core` и `gui/src/worker.rs` (`tokio`).
-   - Большие динамические списки (каталог модов, список версий, поток строк лога игры) передавать через нативные модели (`QAbstractListModel` в `cxx-qt`) вместо гигантских JSON-строк и пересоздания массивов в JS, чтобы `ListView`/`GridView` рендерили только видимые элементы.
+- Любое взаимодействие (наведение, нажатие, переключение вкладок,
+  появление/закрытие модалок, смена страниц, списки) сопровождать плавными
+  GPU-анимациями: `Behavior on`, `NumberAnimation` 150–250 мс `Easing.OutCubic`,
+  `SpringAnimation` для индикаторов/пружин.
+- Пружины в QML: `spring`/`damping` безразмерные (spring ~10–26, damping
+  ~0.5–1.0, `mass: Theme.springMass`); SI-значения вроде 900/27 ломают интегратор.
+- Тайминги/пружины — только токены `Theme` (`durFast/Mid/Slow/Expressive`,
+  `springFast*`, `spring*`, `springSoft*`, `springBounce*`).
+- Списки: `add/remove/displaced` transitions; плавный скроллбар; переходы
+  страниц fade-through+scale; кнопки — ripple/state layers. Сохранять и не
+  упрощать существующие анимации, включая `RSplash.qml` «Ignition» (~2.5 с) и
+  reveal-shell.
 
-### Не делать в GUI
+### Производительность и граница
 
-- **Не использовать наследие Qt5:** запрещены `QtGraphicalEffects`, `GaussianBlur`, `DropShadow` и импорты с номерами версий (`import QtQuick 2.15`).
-- **Не вешать `MultiEffect` (блюр) внутрь делегатов `ListView`/`GridView`:** размытие внутри скроллящихся списков убивает производительность GPU. Блюр применять только к статичному фону окна или подложке модальных окон.
-- **Не писать бизнес-логику и циклы на JavaScript внутри QML:** никакой обработки JSON, парсинга логов или вычислений в QML-скриптах.
-- **Не хардкодить координаты (`x`, `y`) и цвета:** использовать только `anchors`, `Layouts` и дизайн-токены из `Theme.qml`.
-- **Не нарушать правила `cxx-qt` из раздела 11:** не называть методы `setX` (конфликт с сеттерами `#[qproperty]`) и избегать самопривязок в делегатах (`installed: installed`).
-- **Не менять систему сборки:** GUI собирается строго через `cargo` + `gui/build.rs` (`cxx-qt-build`), без CMake и `.pro`-файлов.
+- QML — только декларативный слой отображения. Сеть, файлы, Modrinth,
+  ZeroTier/helper и запуск JVM — в `runa-core` и `gui/src/worker.rs` (tokio).
+- Большие динамические списки (каталог модов, версии, поток лога) передавать
+  через нативные `QAbstractListModel` в cxx-qt, а не гигантские JSON-строки,
+  чтобы `ListView`/`GridView` рендерили только видимые элементы.
 
-### Статус ремейка (GUI 0.1.10, зима 2026)
+### Запреты
 
-Сделано (проверено скриншотами `RUNA_SCREENSHOT` на offscreen и живым
-запуском под Hyprland/Wayland):
+- Наследие Qt5: `QtGraphicalEffects`, `GaussianBlur`, `DropShadow`, импорты с
+  номерами версий (`import QtQuick 2.15`).
+- `MultiEffect` (блюр) внутри делегатов `ListView`/`GridView` — только на
+  статичный фон окна/подложку модалок.
+- Бизнес-логика, циклы, парсинг JSON/логов на JavaScript в QML.
+- Хардкод координат (`x`, `y`) и цветов.
+- Своя система сборки: только `cargo` + `gui/build.rs` (`cxx-qt-build`), без
+  CMake/`.pro`.
+- Tauri/webkit; `runa-core`/`runa-cli` не зависят от Qt/GUI-крейтов.
 
-- **Каркас окна** (`Main.qml`): безрамочное окно, кастомный титлбар с
-  перетаскиванием (`startSystemMove`), кнопки свернуть/развернуть/закрыть,
-  левый сайдбар с анимированной полосой активной вкладки, кроссфейд страниц,
-  нижний выдвижной журнал, toast, горячие клавиши `Ctrl+1..5`, `Ctrl+L`,
-  `Ctrl+N`, `Esc`.
-- **Токены**: Rust-singleton `Theme` (`gui/src/theme.rs`) — цвета, радиусы,
-  длительности (`durFast/Mid/Slow/Expressive`) и пружины (`springFast*`,
-  `spring*`, `springSoft*`, `springBounce*`, `springMass`); `Theme.accent`
-  перезаписывается из настроек и сохраняется в `config.json` (ключ `accent`,
-  `#rgb`/`#rrggbb`). Каждый QML обязан импортировать `Runa 1.0`.
-- **Компонентный кит** (`gui/qml/`, плоско): `RButton`, `RIconButton`,
-  `RTextField`, `RSwitch`, `RSlider`, `RCard`, `RBadge`, `RProgressBar`,
-  `RSpinner`, `RSelect`, `RSegmented`, `RDialog`, `RToast`, `RNavItem`,
-  `RBuildCard`, `RAmbient`, `RIcon` (векторные иконки, без SVG-файлов).
-  Все состояния (hover/press/focus/checked) анимированы `Behavior` в духе
-  **M3 Expressive**: fast spatial springs, state layers, ripple у кнопок,
-  spring-индикаторы навигации/сегментов/переключателей, fade-through+scale
-  переходы страниц, list `add/remove/displaced` transitions, плавный
-  скроллбар. В QML пружины задаются
-  `SpringAnimation { spring: Theme.spr...; damping: Theme.spr...; mass: Theme.springMass }`.
-  Важно: в Qt `spring`/`damping` безразмерные (рабочий диапазон ~10–26 и
-  0.5–1.0); SI-значения вроде 900/27 дают разнос интегратора — не использовать.
-- **Страницы**: `HomePage` (лобби: герой активной сборки, статистика,
-  недавние), `LibraryPage` (поиск + сетка + тулбар выбранной сборки),
-  `SettingsPage` (профиль + оффлайн-UUID, память с пресетами,
-  ассеты/снапшоты/каталог, акцентные цвета, «О программе»; разрешение окна
-  и потоки загрузок в UI не настраиваются — размер окна задаёт сам Minecraft),
-  `FriendsPage` (переписан визуально, вся ZeroTier-логика сохранена),
-  `ModsPage` (поиск Modrinth, мультивыбор, установка выбранных, вкладка
-  «Установленные» с удалением и подтверждением). Панель «Настройки запуска»
-  из прототипа перенесена в `SettingsPage`.
-- **Шрифт**: Manrope (`OFL`) встроен в qrc, регистрируется в C++
-  (`runa_boot.cpp`) и становится дефолтным.
-- **Локализация**: `runa-core::i18n` читает `language` из конфига или
-  системную локаль (`LC_ALL`/`LC_MESSAGES`/`LANG`/`LANGUAGE`): `ru` → русский,
-  иначе English. CLI и сообщения backend/worker используют `tr`/`tf`; QML
-  использует `qsTr()` с `gui/i18n/runa_ru.ts` (`.qm` собирается `build.rs` через
-  `lrelease6` и встраивается в qrc). `SettingsPage` содержит панель «Язык»
-  (`Auto`/`English`/`Русский`, `Backend.applyLanguage` → `runa_set_language` +
-  `QQmlEngine::retranslate()`).
-- **Анимация запуска**: `RSplash.qml` — «Ignition», ~2.5 с нативных анимаций
-  (bloom, кольца с орбитальной дугой, плитка-монограмма с бликом, побуквенное
-  появление RUNA, линия, тег-line, сканирующая полоска, heartbeat), затем
-  кросс-диссолв в shell со стаггером (титлбар/сайдбар/контент). Отключается в
-  «Настройки → Внешний вид → Анимация запуска» (`splash` в конфиге). Клик/клавиша
-  ускоряет выход; `RUNA_PAGE=splash` + `RUNA_SCREENSHOT_AT` — отладка кадров.
-- **Отладка**: `RUNA_PAGE`, `RUNA_SCROLL`, `RUNA_SCREENSHOT`,
-  `RUNA_SCREENSHOT_AT`, `RUNA_NO_SPLASH` (см. §9).
+### Кит и проверка
 
-Осталось по M7:
+- Кит (`gui/qml/`, плоско): `RButton`, `RIconButton`, `RTextField`, `RSwitch`,
+  `RSlider`, `RCard`, `RBadge`, `RProgressBar`, `RSpinner`, `RSelect`,
+  `RSegmented`, `RDialog`, `RToast`, `RNavItem`, `RBuildCard`, `RAmbient`,
+  `RIcon` (векторные `Shape`+`PathSvg` 24×24, без SVG-файлов), `RSplash.qml`.
+  Страницы: `Main`, `HomePage`, `LibraryPage`, `ModsPage`, `FriendsPage`,
+  `ServersPage`, `SettingsPage`.
+- Строки UI — через `qsTr()` + `gui/i18n/runa_ru.ts` (`.qm` собирается
+  `lrelease6` в `build.rs`); смена языка — `Backend.applyLanguage` +
+  `QQmlEngine::retranslate()`.
+- Любая правка GUI проверяется скриншотами: `QT_QPA_PLATFORM=offscreen`,
+  `RUNA_PAGE` (`home|library|mods|mods-installed|friends|servers|server-create|server-import|server-remove|server-mods|server-net|server-start|settings|create|log|remove|toast|splash`),
+  `RUNA_SCROLL`, `RUNA_SCREENSHOT`, `RUNA_SCREENSHOT_AT`, `RUNA_FRAME=qt|gtk`,
+  `RUNA_NO_SPLASH`. Новые экраны/состояния добавлять в `RUNA_PAGE`, чтобы их
+  можно было так проверить; при ошибках QML — `QT_FORCE_STDERR_LOGGING=1`.
+- Готчи Qt: `ShapePath` — `capStyle`/`joinStyle` (не `strokeCapStyle`/
+  `strokeJoinStyle`); без `strokeColor`/`strokeWidth` рисует белую обводку;
+  `RadialGradient` в `ShapePath.fillGradient` требует и `centerX/Y`, и
+  `focalX/Y`; `grabToImage` у `ApplicationWindow` падает — снимать `stage`.
 
-- Нативные `QAbstractListModel` вместо JSON→ListModel для версий, модов и
-  лога (сейчас списки небольшие, но для каталога Modrinth это следующий шаг).
-- Размытие подложки модалок (`MultiEffect` по снимку фона) и тень окна.
-- Иконки приложения/трей, portable-режим.
+## 16. Локальные серверы
+
+Полный функционал есть в ядре (`crates/core/src/server.rs`), CLI
+(`crates/cli/src/main.rs`, `ServerAction`/`server_mods`) и GUI-вкладке
+«Сервера» (`gui/qml/ServersPage.qml`, `Backend`/`worker` поверх
+`runa_core::server`). Метаданные сервера — `runa-server.json` в папке сервера; реестр
+`<data root>/server-registry.json` (`имя → путь`), не путать с `servers.json`
+(адреса «Друзей»). Фактический порт — `effective_port()` из
+`server.properties`. Все строки — через `tr`/`tf` + `i18n.rs`.
+
+- **Создание:** `runa server new <name> --version <mc> [--loader vanilla|neoforge]
+  [--loader-version V] [-p порт] [-m память] [--no-install]`. Папка
+  `<data>/servers/<name>/`: `server.properties` (`online-mode=false`),
+  `mods/`, `runa-server.json`. Перед созданием спрашивает в консоли
+  `You accept Minecraft EULA? [y/n]`: `y/yes/д/да` → пишет `eula.txt` с
+  `eula=true`; иначе сервер всё равно создаётся без `eula.txt` (EOF/пайп = «нет»).
+  Флага `--accept-eula` нет. `--no-install` — только метаданные; без него
+  `Server::prepare` ставит файлы.
+- **Импорт:** `runa server import <name> <path> [--version] [--loader]
+  [--loader-version] [--port] [--memory]` — определяет порт из
+  `server.properties`, NeoForge по `libraries/net/neoforged/neoforge/<v>/unix_args.txt`,
+  пишет `runa-server.json` и регистрирует путь; файлы сервера, `eula.txt`,
+  миры и моды не перезаписывает.
+- **Установка (`Server::prepare`):** Java runtime по `javaVersion`; vanilla —
+  `downloads.server` из version JSON → `server.jar` с SHA1; NeoForge —
+  headless `--installServer` (создаёт `launcher_profiles.json`), запуск через
+  `@libraries/net/neoforged/neoforge/<v>/unix_args.txt nogui`, `-Xmx` ставится
+  после `@user_jvm_args.txt`. Сетевые тесты установки — `#[ignore]`.
+- **Запуск/управление:** `start <name> [-m N] [--detach] [--net]`, `stop <name>`,
+  `status <name> [--json]`, `info <name> [--json]`, `list [--json]`,
+  `remove <name> [--yes] [--files]`. Foreground наследует stdin/stdout/stderr
+  (консоль Minecraft) и пишет `logs/runa-server.log`; `--detach` — PID в
+  `.runa-server.pid`, лог в файл. `stop`: SIGTERM, затем SIGKILL через
+  `DEFAULT_STOP_TIMEOUT`; stale PID чистится при старте/status. `remove` без
+  `--files` удаляет только метаданные и регистрацию, с `--files` — всю папку.
+- **Моды:** `runa server mods <name> list|search <q> [-l N]|add <slug>|
+  add-file <path>|remove <file>|dir`. `add` — Modrinth API v2 под версию MC и
+  лоадер сервера (`neoforge`) с проверкой SHA1; `add-file` копирует локальный
+  `.jar` в `mods/`; `remove` удаляет по имени файла. Vanilla → понятная ошибка
+  (нужен лоадер); поддерживаются только vanilla и NeoForge (Fabric/Forge нет).
+  После изменения модов запущенный сервер нужно перезапустить.
+- **Сеть:** `runa server net <name> [-p port] [-n network] [--remove] [--json]` —
+  helper `prepare`/`unprepare` для порта сервера. `start --net` сам вызывает
+  `prepare` через `pkexec` и сохраняет `zerotierPort`; без `--net` CLI только
+  предупреждает о расхождении порта. В foreground и через скрытый watcher
+  `runa server watch` (для `--detach`) ядро следит за логом
+  (`parse_opened_port`: `Starting Minecraft server on *:25565`, Open to LAN),
+  обновляет `config.zerotierPort`; если helper-state `applied` и порт в правиле
+  отличается — вызывает `update-port` через `pkexec`. Без подготовленной сети
+  правило само не создаётся. Ошибка обновления правила — предупреждение, сервер
+  не падает. Watcher пишет `logs/runa-port-watch.log` и завершается, когда PID
+  сервера пропадает.
+- **Фаервол/сеть:** правила helper описаны в §14 — nftables `inet runa_net` +
+  firewalld/ufw/iptables, только интерфейс `zt*`, без дублей; `unprepare` не
+  возвращает флаги ZeroTier, `reset` возвращает.
+- **GUI («Сервера»):** пункт сайдбара в группе «Сеть» рядом с «Друзьями»
+  (`ServersPage.qml`). Покрывает список/выбор, `new` (EULA-тумблер, установка
+  сразу или только метаданные), `import` (все overrides), `remove` с выбором
+  `--files`, `start` (память, `--net`, автоустановка при необходимости),
+  `stop`, `status` (PID/занятость), EULA-принятие, открытие папок, моды
+  (Modrinth search/install, локальный `.jar`, удаление) и `server net`
+  (prepare с опциональными сетью/портом, remove). Запуск из GUI идёт через
+  `Server::spawn_managed`: stdin/stdout/stderr пайпатся, лог пишется в
+  `logs/runa-server.log` построчно, команды уходят в stdin через
+  `ManagedServer::send_command`, порт-вотчер работает как в CLI. Backend
+  (`serversJson`, `serverLogText`, `serverConsole`, `serverModsJson`,
+  `serverModResultsJson`, `selectedServer`, `serverBusy*`) обновляет данные по
+  событиям `worker`; лог дочитывается в `Backend::tail_server_log` (хвост
+  ограничен 120k символов). Ядро также отдаёт `Server::snapshot()`,
+  `eula_accepted()`/`accept_eula()`, `prepare_server_network()` /
+  `unprepare_server_network()`; `ServerSnapshot` — общий JSON для CLI `--json`
+  и GUI.
+- **Тесты:** `server::tests` (создание/EULA/импорт/команда запуска/порт/PID,
+  `mods` (ручное добавление и проверка лоадера). После изменений — `./test.sh`
+  и `./build.sh`.

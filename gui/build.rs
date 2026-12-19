@@ -60,6 +60,7 @@ fn main() {
             .qml_file("qml/RSwitch.qml")
             .qml_file("qml/RTextField.qml")
             .qml_file("qml/RToast.qml")
+            .qml_file("qml/ServersPage.qml")
             .qml_file("qml/SettingsPage.qml"),
     )
     .files(["src/backend.rs", "src/theme.rs", "src/boot.rs"])

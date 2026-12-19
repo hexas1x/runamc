@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
@@ -22,6 +22,9 @@ use runa_core::meta::rules::{Env, Features};
 use runa_core::meta::version::VersionJson;
 use runa_core::net;
 use runa_core::paths::RootPaths;
+use runa_core::server::{
+    DEFAULT_MEMORY_MB, DEFAULT_PORT, DEFAULT_STOP_TIMEOUT, ImportOptions, Server, ServerOptions,
+};
 
 /// Runa — an independent offline Minecraft launcher.
 #[derive(Parser)]
@@ -134,6 +137,11 @@ enum Command {
         #[command(subcommand)]
         action: InstanceAction,
     },
+    /// Manage local dedicated Minecraft servers
+    Server {
+        #[command(subcommand)]
+        action: ServerAction,
+    },
     /// ZeroTier friends network diagnostics and helper actions
     Net {
         #[command(subcommand)]
@@ -230,7 +238,7 @@ enum NetAction {
         #[arg(short = 'n', long)]
         network: String,
     },
-    /// Prepare a PRIVATE network and Runa's nftables table via the helper
+    /// Prepare a PRIVATE network and Runa's firewall rules via the helper
     Prepare {
         /// ZeroTier network ID (default: selected in config)
         #[arg(short = 'n', long)]
@@ -239,16 +247,143 @@ enum NetAction {
         #[arg(short = 'p', long)]
         port: Option<String>,
     },
-    /// Update the open Minecraft port in Runa's firewall table
+    /// Update the open Minecraft port in Runa's firewall rules
     UpdatePort {
         /// Minecraft TCP port
         #[arg(short = 'p', long)]
         port: String,
     },
-    /// Remove Runa's firewall table and restore ZeroTier flags Runa changed
+    /// Remove Runa's firewall rules (nftables, firewalld, ufw, iptables) without restoring ZeroTier flags
+    Unprepare,
+    /// Remove Runa's firewall rules and restore ZeroTier flags Runa changed
     Reset,
     /// Grant the user read access to ZeroTier's authtoken.secret (root, polkit)
     Access,
+}
+
+#[derive(Subcommand)]
+enum ServerAction {
+    /// List registered servers
+    List {
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
+    /// Create a server folder and install vanilla/NeoForge files
+    New {
+        /// Server name (folder name)
+        name: String,
+        /// Minecraft version id (e.g. 1.21.1)
+        #[arg(short = 'v', long)]
+        version: String,
+        /// Loader: vanilla or neoforge
+        #[arg(short = 'l', long, default_value = "vanilla")]
+        loader: String,
+        /// Pin a specific NeoForge version
+        #[arg(long)]
+        loader_version: Option<String>,
+        /// Minecraft TCP port
+        #[arg(short = 'p', long, default_value_t = DEFAULT_PORT)]
+        port: u16,
+        /// JVM memory in MiB
+        #[arg(short = 'm', long, default_value_t = DEFAULT_MEMORY_MB)]
+        memory: u32,
+        /// Create metadata only without downloading server files
+        #[arg(long)]
+        no_install: bool,
+    },
+    /// Import an existing server folder
+    Import {
+        /// Server name in Runa
+        name: String,
+        /// Existing server folder
+        path: PathBuf,
+        /// Minecraft version (auto-detected for NeoForge)
+        #[arg(short = 'v', long)]
+        version: Option<String>,
+        /// Loader: vanilla or neoforge
+        #[arg(short = 'l', long)]
+        loader: Option<String>,
+        /// Pin/override the NeoForge version
+        #[arg(long)]
+        loader_version: Option<String>,
+        /// Override the Minecraft TCP port
+        #[arg(short = 'p', long)]
+        port: Option<u16>,
+        /// Override JVM memory in MiB
+        #[arg(short = 'm', long)]
+        memory: Option<u32>,
+    },
+    /// Show server details
+    Info {
+        name: String,
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
+    /// Unregister a server (optionally delete its folder and worlds)
+    Remove {
+        name: String,
+        /// Do not ask for confirmation
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Delete the whole server folder including worlds and mods
+        #[arg(long)]
+        files: bool,
+    },
+    /// Install (if needed) and start a server
+    Start {
+        name: String,
+        /// Override and save JVM memory in MiB
+        #[arg(short = 'm', long)]
+        memory: Option<u32>,
+        /// Run in the background (PID file + log file)
+        #[arg(long)]
+        detach: bool,
+        /// Prepare/update Runa's firewall rules for the server port via the helper
+        #[arg(long)]
+        net: bool,
+    },
+    /// Prepare or remove Runa's firewall rules for a server folder
+    Net {
+        name: String,
+        /// Override the server's TCP port
+        #[arg(short = 'p', long)]
+        port: Option<u16>,
+        /// ZeroTier network ID (default: selected in config)
+        #[arg(short = 'n', long)]
+        network: Option<String>,
+        /// Remove Runa's firewall rules instead of creating them
+        #[arg(long)]
+        remove: bool,
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
+    /// Stop a running server
+    Stop { name: String },
+    /// Show whether a server is running
+    Status {
+        name: String,
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
+    /// Manage mods of a server (Modrinth)
+    Mods {
+        name: String,
+        #[command(subcommand)]
+        action: ModsAction,
+    },
+    /// Internal: watch a detached server log for the port Minecraft opened
+    #[command(hide = true)]
+    Watch {
+        name: String,
+        #[arg(long)]
+        pid: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -328,6 +463,7 @@ async fn main() -> Result<()> {
         } => run_neoforge(mc, loader, user, root, jobs, no_assets, dry_run).await?,
         Command::Config { action, json } => config_cmd(action, json)?,
         Command::Instance { action } => instance_cmd(action).await?,
+        Command::Server { action } => server_cmd(action).await?,
         Command::Net { action } => net_cmd(action)?,
         Command::Help { command } => help_cmd(&command)?,
     }
@@ -487,6 +623,126 @@ fn localized_cli() -> clap::Command {
         );
     }
     {
+        let c = sub(&mut cmd, &["server"]);
+        about(
+            c,
+            "Manage local dedicated Minecraft servers (auto-created or imported folders)",
+        );
+        {
+            let s = sub(c, &["list"]);
+            about(s, "List registered servers");
+            arg(s, "json", "Print JSON");
+        }
+        {
+            let s = sub(c, &["new"]);
+            about(
+                s,
+                "Create a server folder and install vanilla/NeoForge files",
+            );
+            arg(s, "name", "Server name (folder name)");
+            arg(s, "version", "Minecraft version id (e.g. 1.21.1)");
+            arg(s, "loader", "Loader: vanilla or neoforge");
+            arg(s, "loader_version", "Pin a specific NeoForge version");
+            arg(s, "port", "Minecraft TCP port");
+            arg(s, "memory", "JVM memory in MiB");
+            arg(
+                s,
+                "no_install",
+                "Create metadata only without downloading server files",
+            );
+        }
+        {
+            let s = sub(c, &["import"]);
+            about(s, "Import an existing server folder");
+            arg(s, "name", "Server name in Runa");
+            arg(s, "path", "Existing server folder");
+            arg(
+                s,
+                "version",
+                "Minecraft version (auto-detected for NeoForge)",
+            );
+            arg(s, "loader", "Loader: vanilla or neoforge");
+            arg(s, "loader_version", "Pin/override the NeoForge version");
+            arg(s, "port", "Override the Minecraft TCP port");
+            arg(s, "memory", "Override JVM memory in MiB");
+        }
+        {
+            let s = sub(c, &["info"]);
+            about(s, "Show server details");
+            arg(s, "json", "Print JSON");
+        }
+        {
+            let s = sub(c, &["remove"]);
+            about(
+                s,
+                "Unregister a server (optionally delete its folder and worlds)",
+            );
+            arg(s, "yes", "Do not ask for confirmation");
+            arg(
+                s,
+                "files",
+                "Delete the whole server folder including worlds and mods",
+            );
+        }
+        {
+            let s = sub(c, &["start"]);
+            about(s, "Install (if needed) and start a server");
+            arg(s, "memory", "Override and save JVM memory in MiB");
+            arg(s, "detach", "Run in the background (PID file + log file)");
+            arg(
+                s,
+                "net",
+                "Prepare/update Runa's firewall rules for the server port via the helper",
+            );
+        }
+        {
+            let s = sub(c, &["net"]);
+            about(
+                s,
+                "Prepare or remove Runa's firewall rules for a server folder",
+            );
+            arg(s, "port", "Override the server's TCP port");
+            arg(
+                s,
+                "network",
+                "ZeroTier network ID (default: selected in config)",
+            );
+            arg(
+                s,
+                "remove",
+                "Remove Runa's firewall rules instead of creating them",
+            );
+            arg(s, "json", "Print JSON");
+        }
+        about(sub(c, &["stop"]), "Stop a running server");
+        {
+            let s = sub(c, &["status"]);
+            about(s, "Show whether a server is running");
+            arg(s, "json", "Print JSON");
+        }
+        let m = sub(c, &["mods"]);
+        about(m, "Manage mods of a server (Modrinth)");
+        about(sub(m, &["list"]), "List installed mod jars");
+        {
+            let s = sub(m, &["search"]);
+            about(s, "Search Modrinth for this server's version and loader");
+            arg(s, "limit", "Maximum number of results");
+        }
+        about(
+            sub(m, &["add"]),
+            "Download a mod by project slug (e.g. `jei`) into mods/",
+        );
+        about(
+            sub(m, &["add-file"]),
+            "Copy a locally downloaded .jar into mods/",
+        );
+        about(sub(m, &["remove"]), "Delete a mod jar by file name");
+        about(
+            sub(m, &["dir"]),
+            "Print the server's mods folder (drop manual jars here)",
+        );
+    }
+    {
         let c = sub(&mut cmd, &["net"]);
         about(c, "ZeroTier friends network diagnostics and helper actions");
         {
@@ -506,7 +762,7 @@ fn localized_cli() -> clap::Command {
             let s = sub(c, &["prepare"]);
             about(
                 s,
-                "Prepare a PRIVATE network and Runa's nftables table via the helper",
+                "Prepare a PRIVATE network and Runa's firewall rules via the helper",
             );
             arg(
                 s,
@@ -521,12 +777,16 @@ fn localized_cli() -> clap::Command {
         }
         {
             let s = sub(c, &["update-port"]);
-            about(s, "Update the open Minecraft port in Runa's firewall table");
+            about(s, "Update the open Minecraft port in Runa's firewall rules");
             arg(s, "port", "Minecraft TCP port");
         }
         about(
+            sub(c, &["unprepare"]),
+            "Remove Runa's firewall rules (nftables, firewalld, ufw, iptables) without restoring ZeroTier flags",
+        );
+        about(
             sub(c, &["reset"]),
-            "Remove Runa's firewall table and restore ZeroTier flags Runa changed",
+            "Remove Runa's firewall rules and restore ZeroTier flags Runa changed",
         );
         about(
             sub(c, &["access"]),
@@ -588,6 +848,7 @@ fn help_cmd(path: &[String]) -> Result<()> {
                 "  runa -Zj <network>               net join",
                 "  runa -Zp [-n network] [-p port]  net prepare",
                 "  runa -Zu -p <port>               net update-port",
+                "  runa -Zo                         net unprepare (remove firewall rules)",
                 "  runa -Zr                         net reset",
                 "  runa -Za                         net access (grant authtoken read access)",
             ]
@@ -825,6 +1086,19 @@ fn expand_net(mods: &str, out: &mut Vec<String>) -> Result<()> {
                     tf(
                         "unknown short flag '-{0}' for {1}",
                         &[&tail, &"net update-port"]
+                    )
+                );
+            }
+        }
+        Some('o') => {
+            out.push("unprepare".to_string());
+            let tail: String = chars.collect();
+            if !tail.is_empty() {
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "unknown short flag '-{0}' for {1}",
+                        &[&tail, &"net unprepare"]
                     )
                 );
             }
@@ -1540,6 +1814,487 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
     Ok(())
 }
 
+fn server_json(server: &Server) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(server.snapshot()?)?)
+}
+
+fn prepare_net_for_port(config: &Config, port: u16) -> Result<()> {
+    let network = config.zerotier_network.clone().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}",
+            tr("network not selected: pass --network or `runa config set zerotierNetwork <id>`")
+        )
+    })?;
+    let port_text = port.to_string();
+    let response = invoke_net_helper(&["prepare", "--network", &network, "--port", &port_text])?;
+    print_helper_message(
+        &response,
+        &tf("Preparing Runa firewall for TCP {0}", &[&port]),
+    );
+    Ok(())
+}
+
+async fn server_cmd(action: ServerAction) -> Result<()> {
+    let config = Config::load();
+    let paths = RootPaths::new(config.data_root());
+
+    match action {
+        ServerAction::List { json } => {
+            let servers = Server::list(&paths)?;
+            if json {
+                let mut entries = Vec::new();
+                for server in &servers {
+                    entries.push(server_json(server)?);
+                }
+                print_json(&serde_json::json!(entries))?;
+            } else if servers.is_empty() {
+                println!(
+                    "{}",
+                    tr("no servers yet — create one with: runa server new <name> --version <mc>")
+                );
+            } else {
+                for server in servers {
+                    let status = server.status()?;
+                    let port = server.effective_port()?;
+                    let loader = match server.loader {
+                        Loader::Vanilla => "vanilla".to_string(),
+                        Loader::NeoForge => match &server.loader_version {
+                            Some(version) => format!("neoforge {version}"),
+                            None => "neoforge".to_string(),
+                        },
+                    };
+                    println!(
+                        "{:<20} {:<10} {:<22} {:<6} {:<8} {}",
+                        server.name,
+                        server.version,
+                        loader,
+                        port,
+                        if status.running { "running" } else { "stopped" },
+                        server.folder()?.display()
+                    );
+                }
+            }
+        }
+        ServerAction::New {
+            name,
+            version,
+            loader,
+            loader_version,
+            port,
+            memory,
+            no_install,
+        } => {
+            let loader = Loader::parse(&loader)?;
+            if loader_version.is_some() && loader != Loader::NeoForge {
+                anyhow::bail!(
+                    "{}",
+                    tr("--loader-version only applies to neoforge servers")
+                );
+            }
+            let accept_eula = ask_accept_eula();
+            let options = ServerOptions {
+                version,
+                loader,
+                loader_version,
+                port,
+                memory_mb: memory,
+                accept_eula,
+            };
+            let mut server = Server::create(&paths, &name, &options)?;
+            println!(
+                "{}",
+                tf(
+                    "created server {0} ({1}, {2}) at {3}",
+                    &[
+                        &server.name,
+                        &server.version,
+                        &server.loader.as_str(),
+                        &server.folder()?.display()
+                    ]
+                )
+            );
+            if !options.accept_eula {
+                println!(
+                    "{}",
+                    tr(
+                        "note: eula.txt was not created — set eula=true later to accept the Minecraft EULA"
+                    )
+                );
+            }
+            if !no_install {
+                let client = http::client()?;
+                let command = server.prepare(&client, &paths, config.jobs).await?;
+                println!(
+                    "{}",
+                    tf(
+                        "installed {0} server files in {1} (java {2})",
+                        &[
+                            &server.version,
+                            &server.folder()?.display(),
+                            &command.program.display()
+                        ]
+                    )
+                );
+            }
+        }
+        ServerAction::Import {
+            name,
+            path,
+            version,
+            loader,
+            loader_version,
+            port,
+            memory,
+        } => {
+            let loader = loader.map(|raw| Loader::parse(&raw)).transpose()?;
+            let overrides = ImportOptions {
+                version,
+                loader,
+                loader_version,
+                port,
+                memory_mb: memory,
+            };
+            let server = Server::import(&paths, &name, &path, &overrides)?;
+            println!(
+                "{}",
+                tf(
+                    "imported server {0} ({1}, {2}, port {3}) at {4}",
+                    &[
+                        &server.name,
+                        &server.version,
+                        &server.loader.as_str(),
+                        &server.effective_port()?,
+                        &server.folder()?.display()
+                    ]
+                )
+            );
+        }
+        ServerAction::Info { name, json } => {
+            let server = Server::load(&paths, &name)?;
+            if json {
+                print_json(&server_json(&server)?)?;
+            } else {
+                let port = server.effective_port()?;
+                let folder = server.folder()?.to_path_buf();
+                println!("{}", tf("server:   {0}", &[&server.name]));
+                println!("{}", tf("version:  {0}", &[&server.version]));
+                println!("{}", tf("loader:   {0}", &[&server.loader.as_str()]));
+                if let Some(loader) = &server.loader_version {
+                    println!("{}", tf("loader v: {0}", &[loader]));
+                }
+                println!("{}", tf("port:     {0}", &[&port]));
+                println!("{}", tf("memory:   {0} MiB", &[&server.memory_mb]));
+                println!("{}", tf("folder:   {0}", &[&folder.display()]));
+                println!("{}", tf("mods:     {0}", &[&server.mods_dir()?.display()]));
+                let eula = if server.eula_accepted()? {
+                    "accepted"
+                } else {
+                    "not accepted"
+                };
+                println!("{}", tf("eula:     {0}", &[&eula]));
+                let state = if server.status()?.running {
+                    "running"
+                } else {
+                    "stopped"
+                };
+                println!("{}", tf("state:    {0}", &[&state]));
+            }
+        }
+        ServerAction::Remove { name, yes, files } => {
+            if !yes {
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "refusing to remove server {0} without --yes (worlds and mods may be lost with --files)",
+                        &[&name]
+                    )
+                );
+            }
+            let folder = Server::remove(&paths, &name, files)?;
+            if files {
+                println!(
+                    "{}",
+                    tf(
+                        "removed server {0} and deleted {1}",
+                        &[&name, &folder.display()]
+                    )
+                );
+            } else {
+                println!(
+                    "{}",
+                    tf(
+                        "removed server {0} from Runa (files kept in {1})",
+                        &[&name, &folder.display()]
+                    )
+                );
+            }
+        }
+        ServerAction::Net {
+            name,
+            port,
+            network,
+            remove,
+            json,
+        } => {
+            let server = Server::load(&paths, &name)?;
+            if remove {
+                let response = runa_core::server::unprepare_server_network()?;
+                if json {
+                    print_json(&serde_json::to_value(&response)?)?;
+                } else {
+                    print_helper_message(&response, tr("Removing Runa firewall rules"));
+                }
+                return Ok(());
+            }
+            let display_port = match port {
+                Some(port) => net::validate_port(port)?,
+                None => server.effective_port()?,
+            };
+            let response = runa_core::server::prepare_server_network(&server, network, port)?;
+            if json {
+                print_json(&serde_json::to_value(&response)?)?;
+            } else {
+                print_helper_message(
+                    &response,
+                    &tf("Preparing Runa firewall for TCP {0}", &[&display_port]),
+                );
+            }
+        }
+        ServerAction::Start {
+            name,
+            memory,
+            detach,
+            net,
+        } => {
+            let mut server = Server::load(&paths, &name)?;
+            if let Some(memory) = memory {
+                server.memory_mb = memory;
+                server.save()?;
+            }
+            let port = server.effective_port()?;
+            let mut cfg = Config::load();
+            if net {
+                prepare_net_for_port(&cfg, port)?;
+                cfg.zerotier_port = port;
+                cfg.save()?;
+            } else if cfg.zerotier_port != port {
+                eprintln!(
+                    "{}",
+                    tf(
+                        "warning: server port {0} differs from Runa network port {1}; use `runa server start {2} --net` or update the rule",
+                        &[&port, &cfg.zerotier_port, &name]
+                    )
+                );
+            }
+
+            let client = http::client()?;
+            let command = server.prepare(&client, &paths, cfg.jobs).await?;
+            if detach {
+                let log_path = server.log_path()?;
+                let start_offset = std::fs::metadata(&log_path)
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0);
+                let pid = server.spawn_detached(&command)?;
+                if let Err(error) = spawn_port_watcher(&server, pid, start_offset) {
+                    eprintln!(
+                        "{}",
+                        tf(
+                            "warning: failed to start server port watcher: {0}",
+                            &[&format!("{error:#}")]
+                        )
+                    );
+                }
+                println!(
+                    "{}",
+                    tf(
+                        "started server {0} in background (pid {1})",
+                        &[&server.name, &pid]
+                    )
+                );
+                println!("{}", tf("log: {0}", &[&server.log_path()?.display()]));
+                println!("{}", tf("stop with: runa server stop {0}", &[&server.name]));
+            } else {
+                println!(
+                    "{}",
+                    tf(
+                        "starting server {0} on port {1} (Ctrl+C or `stop` in console to stop)",
+                        &[&server.name, &port]
+                    )
+                );
+                let code = server.run_foreground(&command).await?;
+                if code != 0 {
+                    anyhow::bail!(
+                        "{}",
+                        tf("server {0} exited with code {1}", &[&server.name, &code])
+                    );
+                }
+                println!("{}", tf("server {0} stopped", &[&server.name]));
+            }
+        }
+        ServerAction::Stop { name } => {
+            let server = Server::load(&paths, &name)?;
+            let result = server.stop(DEFAULT_STOP_TIMEOUT).await?;
+            if result.forced {
+                eprintln!(
+                    "{}",
+                    tf(
+                        "warning: server {0} did not stop within {1}s and was killed (pid {2})",
+                        &[&server.name, &DEFAULT_STOP_TIMEOUT.as_secs(), &result.pid]
+                    )
+                );
+            }
+            println!(
+                "{}",
+                tf("stopped server {0} (pid {1})", &[&server.name, &result.pid])
+            );
+        }
+        ServerAction::Status { name, json } => {
+            let server = Server::load(&paths, &name)?;
+            if json {
+                print_json(&server_json(&server)?)?;
+            } else {
+                let status = server.status()?;
+                let port = server.effective_port()?;
+                println!("{}", tf("server: {0}", &[&server.name]));
+                let state = if status.running { "running" } else { "stopped" };
+                println!("{}", tf("state:  {0}", &[&state]));
+                if let Some(pid) = status.pid {
+                    println!("{}", tf("pid:    {0}", &[&pid]));
+                }
+                if status.stale_pid {
+                    println!("{}", tr("stale PID file (process is gone)"));
+                }
+                println!("{}", tf("port:   {0}", &[&port]));
+                println!("{}", tf("folder: {0}", &[&server.folder()?.display()]));
+            }
+        }
+        ServerAction::Mods { name, action } => {
+            let server = Server::load(&paths, &name)?;
+            server_mods(&paths, &server, action).await?;
+        }
+        ServerAction::Watch { name, pid, offset } => {
+            let server = Server::load(&paths, &name)?;
+            server.watch_runtime_port(pid, offset).await?;
+        }
+    }
+    Ok(())
+}
+
+fn spawn_port_watcher(server: &Server, pid: u32, offset: u64) -> Result<()> {
+    let exe = std::env::current_exe().context("locate runa executable")?;
+    let log_path = server.folder()?.join("logs").join("runa-port-watch.log");
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .with_context(|| format!("open {}", log_path.display()))?;
+    let log_err = log
+        .try_clone()
+        .with_context(|| format!("clone {}", log_path.display()))?;
+    std::process::Command::new(exe)
+        .arg("server")
+        .arg("watch")
+        .arg(&server.name)
+        .arg("--pid")
+        .arg(pid.to_string())
+        .arg("--offset")
+        .arg(offset.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log))
+        .stderr(std::process::Stdio::from(log_err))
+        .spawn()
+        .context("spawn server port watcher")?;
+    Ok(())
+}
+
+fn ask_accept_eula() -> bool {
+    print!("{}", tr("You accept Minecraft EULA? [y/n]: "));
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes" | "д" | "да"
+    )
+}
+
+async fn server_mods(_paths: &RootPaths, server: &Server, action: ModsAction) -> Result<()> {
+    let client = http::client()?;
+    let mods_dir = server.mods_dir()?;
+    match action {
+        ModsAction::List => {
+            let mods = runa_core::mods::list_dir(&mods_dir)?;
+            if mods.is_empty() {
+                println!("{}", tf("no mods in {0}", &[&server.name]));
+            } else {
+                for file in mods {
+                    println!("{file}");
+                }
+            }
+        }
+        ModsAction::Search { query, limit } => {
+            let hits =
+                runa_core::mods::search(&client, &query, &server.version, server.loader, limit)
+                    .await?;
+            if hits.is_empty() {
+                println!("{}", tf("nothing found for \"{0}\"", &[&query]));
+            }
+            for hit in hits {
+                println!(
+                    "{:<28} {:>10}  {}",
+                    hit.slug,
+                    hit.downloads,
+                    hit.description.lines().next().unwrap_or("")
+                );
+            }
+        }
+        ModsAction::Add { project } => {
+            let installed = runa_core::mods::install_into(
+                &client,
+                &server.version,
+                server.loader,
+                &mods_dir,
+                &project,
+            )
+            .await?;
+            println!(
+                "{}",
+                tf(
+                    "added {0} {1} -> {2}",
+                    &[
+                        &installed.name,
+                        &installed.version,
+                        &installed.path.display()
+                    ]
+                )
+            );
+        }
+        ModsAction::AddFile { path } => {
+            let file = runa_core::mods::install_file_into(server.loader, &mods_dir, &path)?;
+            println!(
+                "{}",
+                tf(
+                    "added {0} -> {1}",
+                    &[&path.display(), &mods_dir.join(&file).display()]
+                )
+            );
+        }
+        ModsAction::Remove { file } => {
+            runa_core::mods::remove_in(&mods_dir, &file)?;
+            println!("{}", tf("removed {0}", &[&file]));
+        }
+        ModsAction::Dir => {
+            println!("{}", mods_dir.display());
+        }
+    }
+    Ok(())
+}
+
 fn net_cmd(action: NetAction) -> Result<()> {
     match action {
         NetAction::Status { json } => net_status_cmd(json),
@@ -1578,6 +2333,11 @@ fn net_cmd(action: NetAction) -> Result<()> {
             let port = net::parse_port(&port)?.to_string();
             let response = invoke_net_helper(&["update-port", "--port", &port])?;
             print_helper_message(&response, tr("Updating port"));
+            Ok(())
+        }
+        NetAction::Unprepare => {
+            let response = invoke_net_helper(&["unprepare"])?;
+            print_helper_message(&response, tr("Removing Runa firewall rules"));
             Ok(())
         }
         NetAction::Reset => {
@@ -1758,6 +2518,22 @@ fn net_status_cmd(json: bool) -> Result<()> {
                     lines.push(tr("nft: nft not found").to_string());
                 }
             }
+            for firewall in &response.firewalls {
+                let state_text = if firewall.active {
+                    tr("active")
+                } else {
+                    tr("inactive")
+                };
+                let rule_text = match firewall.rule_present {
+                    Some(true) => tr("present").to_string(),
+                    Some(false) => tr("absent").to_string(),
+                    None => tr("unknown").to_string(),
+                };
+                lines.push(tf(
+                    "firewall {0}: {1}, Runa rule: {2}",
+                    &[&firewall.name, &state_text, &rule_text],
+                ));
+            }
             if let Some(message) = &response.message {
                 lines.push(format!("helper: {message}"));
             }
@@ -1777,53 +2553,7 @@ fn net_status_cmd(json: bool) -> Result<()> {
 }
 
 fn invoke_net_helper(args: &[&str]) -> Result<net::HelperResponse> {
-    let helper = net::find_net_helper().ok_or_else(|| {
-        anyhow::anyhow!(
-            "{}",
-            tr("runa-net-helper is not installed — reinstall Runa (./install.sh or the install script)")
-        )
-    })?;
-    let pkexec = net::find_executable("pkexec")
-        .ok_or_else(|| anyhow::anyhow!("{}", tr("pkexec not found (polkit required)")))?;
-    let output = net::run_net_helper(&helper, Some(&pkexec), args)
-        .map_err(|error| anyhow::anyhow!("{}", tf("failed to run pkexec: {0}", &[&error])))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stdout.trim().is_empty() {
-        let detail = stderr.trim();
-        anyhow::bail!(
-            "{}",
-            if detail.is_empty() {
-                tr("Administrator authorisation was cancelled").to_string()
-            } else {
-                tf(
-                    "Administrator authorisation was cancelled or failed: {0}",
-                    &[&detail],
-                )
-            }
-        );
-    }
-    let response: net::HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
-        anyhow::anyhow!(
-            "{}",
-            tf(
-                "helper returned no JSON (code {0}): {1}; stdout: {2}; stderr: {3}",
-                &[&output.status, &error, &stdout.trim(), &stderr.trim()]
-            )
-        )
-    })?;
-    if !response.ok {
-        let mut message = response
-            .error
-            .clone()
-            .unwrap_or_else(|| tr("helper failed").to_string());
-        if let Some(manual) = &response.manual {
-            message.push_str("\n\n");
-            message.push_str(manual);
-        }
-        anyhow::bail!(message);
-    }
-    Ok(response)
+    net::invoke_net_helper(args)
 }
 
 fn print_helper_message(response: &net::HelperResponse, fallback: &str) {

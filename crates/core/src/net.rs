@@ -23,6 +23,8 @@ pub const ZEROTIER_AUTHTOKEN_PATH: &str = "/var/lib/zerotier-one/authtoken.secre
 pub const NET_STATE_PATH: &str = "/var/lib/runa/net-state.json";
 pub const CENTRAL_URL: &str = "https://my.zerotier.com/";
 pub const DEFAULT_MINECRAFT_PORT: u16 = 25565;
+/// Dedicated firewalld zone Runa binds to the ZeroTier interface.
+pub const FIREWALLD_ZONE: &str = "runa";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +114,12 @@ pub struct HelperState {
     pub changed_allow_default: bool,
     #[serde(default)]
     pub changed_allow_global: bool,
+    /// Host firewalls (firewalld, ufw, iptables, ip6tables) configured by Runa.
+    #[serde(default)]
+    pub firewalls: Vec<String>,
+    /// firewalld zone the ZeroTier interface was in before Runa moved it.
+    #[serde(default)]
+    pub firewalld_previous_zone: Option<String>,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -138,6 +146,23 @@ pub struct AuthtokenStatus {
     pub readable: bool,
 }
 
+/// Host firewall detected by the helper (`firewalld`, `ufw`, `iptables`…).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallStatus {
+    pub name: String,
+    pub available: bool,
+    pub active: bool,
+    #[serde(default)]
+    pub rule_present: Option<bool>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HelperResponse {
@@ -159,6 +184,8 @@ pub struct HelperResponse {
     pub state: Option<HelperState>,
     #[serde(default)]
     pub nft: Option<NftStatus>,
+    #[serde(default)]
+    pub firewalls: Vec<FirewallStatus>,
     #[serde(default)]
     pub authtoken: Option<AuthtokenStatus>,
 }
@@ -691,6 +718,57 @@ fn is_legacy_helper_cli_error(stderr: &[u8]) -> bool {
         || text.contains("unexpected argument")
         || text.contains("unrecognized")
         || text.contains("found argument")
+}
+
+/// Run a privileged helper action through `pkexec` and decode its JSON reply.
+pub fn invoke_net_helper(args: &[&str]) -> Result<HelperResponse> {
+    let helper = find_net_helper().ok_or_else(|| {
+        anyhow!(
+            "{}",
+            tr("runa-net-helper is not installed — reinstall Runa (./install.sh or the install script)")
+        )
+    })?;
+    let pkexec = find_executable("pkexec")
+        .ok_or_else(|| anyhow!("{}", tr("pkexec not found (polkit required)")))?;
+    let output = run_net_helper(&helper, Some(&pkexec), args)
+        .map_err(|error| anyhow!("{}", tf("failed to run pkexec: {0}", &[&error])))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout.trim().is_empty() {
+        let detail = stderr.trim();
+        bail!(
+            "{}",
+            if detail.is_empty() {
+                tr("Administrator authorisation was cancelled").to_string()
+            } else {
+                tf(
+                    "Administrator authorisation was cancelled or failed: {0}",
+                    &[&detail],
+                )
+            }
+        );
+    }
+    let response: HelperResponse = serde_json::from_str(stdout.trim()).map_err(|error| {
+        anyhow!(
+            "{}",
+            tf(
+                "helper returned no JSON (code {0}): {1}; stdout: {2}; stderr: {3}",
+                &[&output.status, &error, &stdout.trim(), &stderr.trim()]
+            )
+        )
+    })?;
+    if !response.ok {
+        let mut message = response
+            .error
+            .clone()
+            .unwrap_or_else(|| tr("helper failed").to_string());
+        if let Some(manual) = &response.manual {
+            message.push_str("\n\n");
+            message.push_str(manual);
+        }
+        bail!(message);
+    }
+    Ok(response)
 }
 
 /// Run the installed helper's read-only `status` directly (no pkexec).

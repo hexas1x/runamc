@@ -12,6 +12,7 @@ use runa_core::launcher::{LaunchSettings, Launcher, VersionInfo};
 use runa_core::mods::{self, ModHit};
 use runa_core::net::{self, HelperReport, HelperResponse, NetStatus};
 use runa_core::paths::RootPaths;
+use runa_core::server::{self, Server, DEFAULT_STOP_TIMEOUT};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -34,10 +35,30 @@ pub enum Event {
     ModResults(Vec<ModHit>),
     ModsChanged,
     Versions(Vec<VersionInfo>),
-    NetStatus(NetStatusPayload),
+    NetStatus(Box<NetStatusPayload>),
     NetAction {
         text: String,
     },
+    NetRefresh,
+    ServersChanged,
+    ServerBusy {
+        name: String,
+        busy: bool,
+        label: String,
+    },
+    ServerMessage(String),
+    ServerStarted {
+        name: String,
+        pid: u32,
+        input: UnboundedSender<String>,
+    },
+    ServerExited {
+        name: String,
+        code: i32,
+    },
+    ServerModsBusy(bool),
+    ServerModResults(Vec<ModHit>),
+    ServerModsChanged,
 }
 
 pub struct NetStatusPayload {
@@ -51,6 +72,14 @@ pub enum NetRequest {
     UpdatePort(u16),
     Reset,
     GrantAccess,
+}
+
+pub enum ServerNetRequest {
+    Prepare {
+        network: Option<String>,
+        port: Option<u16>,
+    },
+    Remove,
 }
 
 /// Install the build's version/loader and, if `launch`, start the game.
@@ -262,16 +291,16 @@ pub fn net_status(rt: &Handle, tx: UnboundedSender<Event>) {
         .await;
         match payload {
             Ok(payload) => {
-                let _ = tx.send(Event::NetStatus(payload));
+                let _ = tx.send(Event::NetStatus(Box::new(payload)));
             }
             Err(error) => {
-                let _ = tx.send(Event::NetStatus(NetStatusPayload {
+                let _ = tx.send(Event::NetStatus(Box::new(NetStatusPayload {
                     zero_tier: NetStatus::unavailable(tf(
                         "ZeroTier diagnostics failed: {0}",
                         &[&error],
                     )),
                     helper: HelperReport::default(),
-                }));
+                })));
             }
         }
     });
@@ -385,4 +414,280 @@ async fn run_net_action(request: NetRequest) -> anyhow::Result<String> {
 fn fail(tx: &UnboundedSender<Event>, error: anyhow::Error) {
     let _ = tx.send(Event::Error(format!("{error:#}")));
     let _ = tx.send(Event::Busy(false));
+}
+
+// ------------------------------------------------------------- local servers
+
+fn server_busy(tx: &UnboundedSender<Event>, name: &str, busy: bool, label: String) {
+    let _ = tx.send(Event::ServerBusy {
+        name: name.to_string(),
+        busy,
+        label,
+    });
+}
+
+/// Download the Java runtime and server files (vanilla jar / NeoForge).
+pub fn install_server(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    jobs: usize,
+) {
+    rt.spawn(async move {
+        server_busy(&tx, &name, true, tf("Installing server {0}…", &[&name]));
+        let result: anyhow::Result<()> = async {
+            let client = http::client()?;
+            let mut server = Server::load(&root, &name)?;
+            server.prepare(&client, &root, jobs).await?;
+            Ok(())
+        }
+        .await;
+        let _ = tx.send(Event::ServersChanged);
+        match result {
+            Ok(()) => {
+                let _ = tx.send(Event::ServerMessage(tf(
+                    "Server {0} files installed",
+                    &[&name],
+                )));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        server_busy(&tx, &name, false, String::new());
+    });
+}
+
+/// Prepare (if needed), spawn with piped stdio and keep the console session.
+pub fn start_server(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    memory_mb: Option<u32>,
+    use_net: bool,
+    jobs: usize,
+) {
+    rt.spawn(async move {
+        server_busy(&tx, &name, true, tf("Preparing server {0}…", &[&name]));
+        let result: anyhow::Result<()> = async {
+            let mut server = Server::load(&root, &name)?;
+            if let Some(memory) = memory_mb {
+                if memory == 0 {
+                    anyhow::bail!("{}", tr("server memory must be greater than 0 MiB"));
+                }
+                if server.memory_mb != memory {
+                    server.memory_mb = memory;
+                    server.save()?;
+                }
+            }
+            if !server.eula_accepted()? {
+                anyhow::bail!(
+                    "{}",
+                    tr("eula.txt is not accepted — accept the Minecraft EULA first")
+                );
+            }
+            if use_net {
+                let server_for_net = server.clone();
+                tokio::task::spawn_blocking(move || {
+                    server::prepare_server_network(&server_for_net, None, None)
+                })
+                .await??;
+                let _ = tx.send(Event::NetRefresh);
+            }
+            let client = http::client()?;
+            server_busy(&tx, &name, true, tf("Starting server {0}…", &[&name]));
+            let command = server.prepare(&client, &root, jobs).await?;
+            let managed = server.spawn_managed(&command)?;
+            let pid = managed.pid;
+            let input = managed.command_sender();
+            let _ = tx.send(Event::ServerStarted {
+                name: name.clone(),
+                pid,
+                input,
+            });
+            let _ = tx.send(Event::ServersChanged);
+            server_busy(&tx, &name, false, String::new());
+            match managed.wait().await {
+                Ok(code) => {
+                    let _ = tx.send(Event::ServersChanged);
+                    let _ = tx.send(Event::ServerExited {
+                        name: name.clone(),
+                        code,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(Event::ServersChanged);
+                    let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            let _ = tx.send(Event::ServersChanged);
+            let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            server_busy(&tx, &name, false, String::new());
+        }
+    });
+}
+
+pub fn stop_server(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, name: String) {
+    rt.spawn(async move {
+        server_busy(&tx, &name, true, tf("Stopping server {0}…", &[&name]));
+        let result: anyhow::Result<String> = async {
+            let server = Server::load(&root, &name)?;
+            let result = server.stop(DEFAULT_STOP_TIMEOUT).await?;
+            if result.forced {
+                Ok(tf(
+                    "warning: server {0} did not stop within {1}s and was killed (pid {2})",
+                    &[&name, &DEFAULT_STOP_TIMEOUT.as_secs(), &result.pid],
+                ))
+            } else {
+                Ok(tf("stopped server {0} (pid {1})", &[&name, &result.pid]))
+            }
+        }
+        .await;
+        match result {
+            Ok(text) => {
+                let _ = tx.send(Event::ServerMessage(text));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        let _ = tx.send(Event::ServersChanged);
+        let _ = tx.send(Event::NetRefresh);
+        server_busy(&tx, &name, false, String::new());
+    });
+}
+
+/// Apply or remove Runa's firewall rules for a server folder (helper/polkit).
+pub fn server_net(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    request: ServerNetRequest,
+) {
+    rt.spawn(async move {
+        server_busy(
+            &tx,
+            &name,
+            true,
+            tr("Preparing network and nftables rules…").to_string(),
+        );
+        let busy_name = name.clone();
+        let result: anyhow::Result<HelperResponse> =
+            tokio::task::spawn_blocking(move || match request {
+                ServerNetRequest::Prepare { network, port } => {
+                    let server = Server::load(&root, &name)?;
+                    server::prepare_server_network(&server, network, port)
+                }
+                ServerNetRequest::Remove => server::unprepare_server_network(),
+            })
+            .await
+            .unwrap_or_else(|error| Err(anyhow::anyhow!("{error}")));
+        match result {
+            Ok(response) => {
+                let text = response
+                    .message
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or_else(|| tr("Done").to_string());
+                let _ = tx.send(Event::NetAction { text });
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        let _ = tx.send(Event::ServersChanged);
+        server_busy(&tx, &busy_name, false, String::new());
+    });
+}
+
+pub fn search_server_mods(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    query: String,
+) {
+    rt.spawn(async move {
+        let _ = tx.send(Event::ServerModsBusy(true));
+        let result = async {
+            let client = http::client()?;
+            let server = Server::load(&root, &name)?;
+            mods::search(&client, &query, &server.version, server.loader, 100).await
+        }
+        .await;
+        match result {
+            Ok(hits) => {
+                let _ = tx.send(Event::ServerModResults(hits));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        let _ = tx.send(Event::ServerModsBusy(false));
+    });
+}
+
+pub fn install_server_mods(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    slugs: Vec<String>,
+) {
+    rt.spawn(async move {
+        let total = slugs.len();
+        server_busy(&tx, &name, true, tf("Installing mods ({0})…", &[&total]));
+        let result = async {
+            let client = http::client()?;
+            let server = Server::load(&root, &name)?;
+            let mods_dir = server.mods_dir()?;
+            let mut installed = 0usize;
+            let mut failures = Vec::new();
+            for (index, slug) in slugs.iter().enumerate() {
+                server_busy(
+                    &tx,
+                    &name,
+                    true,
+                    tf(
+                        "Downloading mod {0} ({1}/{2})…",
+                        &[&slug, &(index + 1), &total],
+                    ),
+                );
+                match mods::install_into(&client, &server.version, server.loader, &mods_dir, slug)
+                    .await
+                {
+                    Ok(_) => installed += 1,
+                    Err(error) => failures.push(format!("{slug}: {error:#}")),
+                }
+            }
+            Ok::<_, anyhow::Error>((installed, failures))
+        }
+        .await;
+        match result {
+            Ok((installed, failures)) => {
+                if installed > 0 {
+                    let _ = tx.send(Event::ServerModsChanged);
+                }
+                let text = if failures.is_empty() {
+                    tf("Server mods installed: {0}", &[&installed])
+                } else {
+                    tf(
+                        "Installed: {0}, errors: {1} — {2}",
+                        &[&installed, &failures.len(), &failures.join("; ")],
+                    )
+                };
+                let _ = tx.send(Event::ServerMessage(text));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        server_busy(&tx, &name, false, String::new());
+    });
 }

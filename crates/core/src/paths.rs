@@ -87,4 +87,18 @@ impl RootPaths {
     pub fn instance_dir(&self, name: &str) -> PathBuf {
         self.instances_dir().join(name)
     }
+
+    /// Auto-created dedicated servers: `<data root>/servers/<name>/`.
+    pub fn servers_dir(&self) -> PathBuf {
+        self.root.join("servers")
+    }
+
+    pub fn server_dir(&self, name: &str) -> PathBuf {
+        self.servers_dir().join(name)
+    }
+
+    /// Registry mapping server names to folders (imported servers live anywhere).
+    pub fn servers_registry_file(&self) -> PathBuf {
+        self.root.join("server-registry.json")
+    }
 }

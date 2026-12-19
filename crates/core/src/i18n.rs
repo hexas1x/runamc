@@ -1,9 +1,9 @@
 //! Localisation shared by `runa-core`, the CLI and the GUI.
 //!
 //! Language selection order: explicit `language` in the shared config wins;
-//! otherwise the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`)
-//! decides between Russian and English. Callers pass English source strings to
-//! [`tr`] / [`tf`] and get the active language back.
+//! otherwise the system locale file (`/etc/locale.conf`, then Debian's
+//! `/etc/default/locale`) decides between Russian and English. Callers pass
+//! English source strings to [`tr`] / [`tf`] and get the active language back.
 
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -63,14 +63,44 @@ impl Resolved {
     }
 }
 
-/// Raw locale string from the environment, or `"en"` as a fallback.
+/// Locale files read in order (systemd and Debian/Ubuntu layouts).
+const LOCALE_FILES: &[&str] = &["/etc/locale.conf", "/etc/default/locale"];
+/// Locale keys in lookup priority order.
+const LOCALE_KEYS: &[&str] = &["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"];
+
+/// Parse a systemd/Debian locale file (`KEY=value`, optional `export`, quotes
+/// and comments) and return the effective locale value.
+fn parse_locale_file(text: &str) -> Option<String> {
+    let mut values: [Option<String>; 4] = Default::default();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let Some(index) = LOCALE_KEYS.iter().position(|known| *known == key) else {
+            continue;
+        };
+        let value = value.trim().trim_matches(['"', '\'']).trim();
+        if !value.is_empty() {
+            values[index] = Some(value.to_string());
+        }
+    }
+    values.into_iter().flatten().next()
+}
+
+/// Raw locale string from the system locale file, or `"en"` as a fallback.
+/// Environment variables are intentionally not consulted.
 pub fn system_locale() -> String {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
-        if let Ok(value) = std::env::var(key) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
+    for path in LOCALE_FILES {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Some(locale) = parse_locale_file(&text)
+        {
+            return locale;
         }
     }
     "en".to_string()
@@ -208,6 +238,9 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "  runa -Zu -p <port>               net update-port" => {
             "  runa -Zu -p <порт>               сеть: обновить порт"
         }
+        "  runa -Zo                         net unprepare (remove firewall rules)" => {
+            "  runa -Zo                         сеть: убрать правила (unprepare)"
+        }
         "  runa -Zr                         net reset" => {
             "  runa -Zr                         сеть: сбросить"
         }
@@ -288,8 +321,8 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
             "Подключить сеть ZeroTier (16 hex-символов) через helper"
         }
         "ZeroTier network ID" => "ID сети ZeroTier",
-        "Prepare a PRIVATE network and Runa's nftables table via the helper" => {
-            "Подготовить приватную сеть и таблицу nftables Runa через helper"
+        "Prepare a PRIVATE network and Runa's firewall rules via the helper" => {
+            "Подготовить приватную сеть и правила фаервола Runa через helper"
         }
         "ZeroTier network ID (default: selected in config)" => {
             "ID сети ZeroTier (по умолчанию выбранная в конфиге)"
@@ -297,12 +330,15 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Minecraft TCP port (default: config zerotierPort)" => {
             "TCP-порт Minecraft (по умолчанию zerotierPort из конфига)"
         }
-        "Update the open Minecraft port in Runa's firewall table" => {
-            "Обновить открытый порт Minecraft в таблице фаервола Runa"
+        "Update the open Minecraft port in Runa's firewall rules" => {
+            "Обновить открытый порт Minecraft в правилах фаервола Runa"
         }
         "Minecraft TCP port" => "TCP-порт Minecraft",
-        "Remove Runa's firewall table and restore ZeroTier flags Runa changed" => {
-            "Удалить таблицу фаервола Runa и вернуть изменённые флаги ZeroTier"
+        "Remove Runa's firewall rules (nftables, firewalld, ufw, iptables) without restoring ZeroTier flags" => {
+            "Удалить правила фаервола Runa (nftables, firewalld, ufw, iptables), не трогая флаги ZeroTier"
+        }
+        "Remove Runa's firewall rules and restore ZeroTier flags Runa changed" => {
+            "Удалить правила фаервола Runa и вернуть изменённые флаги ZeroTier"
         }
         "Grant the user read access to ZeroTier's authtoken.secret (root, polkit)" => {
             "Выдать пользователю чтение authtoken.secret ZeroTier (root, polkit)"
@@ -320,6 +356,61 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
             "Показать папку модов сборки (сюда кладут jar вручную)"
         }
         "Maximum number of results" => "Максимум результатов",
+        // --------------------------------------------------- CLI servers help
+        "Manage local dedicated Minecraft servers (auto-created or imported folders)" => {
+            "Управление локальными выделенными серверами (создание или импорт папки)"
+        }
+        "List registered servers" => "Список серверов",
+        "Create a server folder and install vanilla/NeoForge files" => {
+            "Создать папку сервера и установить vanilla/NeoForge"
+        }
+        "Server name (folder name)" => "Имя сервера (имя папки)",
+        "Minecraft version id (e.g. 1.21.1)" => "ID версии Minecraft (напр. 1.21.1)",
+        "JVM memory in MiB" => "Память JVM в МиБ",
+        "Create metadata only without downloading server files" => {
+            "Создать только метаданные без скачивания файлов сервера"
+        }
+        "Import an existing server folder" => "Импортировать существующую папку сервера",
+        "Server name in Runa" => "Имя сервера в Runa",
+        "Existing server folder" => "Существующая папка сервера",
+        "Minecraft version (auto-detected for NeoForge)" => {
+            "Версия Minecraft (автоопределение для NeoForge)"
+        }
+        "Pin/override the NeoForge version" => "Зафиксировать/переопределить версию NeoForge",
+        "Override the Minecraft TCP port" => "Переопределить TCP-порт Minecraft",
+        "Override JVM memory in MiB" => "Переопределить память JVM в МиБ",
+        "Show server details" => "Показать информацию о сервере",
+        "Unregister a server (optionally delete its folder and worlds)" => {
+            "Убрать сервер из Runa (при желании удалить папку и миры)"
+        }
+        "Delete the whole server folder including worlds and mods" => {
+            "Удалить всю папку сервера вместе с мирами и модами"
+        }
+        "Install (if needed) and start a server" => {
+            "Установить (при необходимости) и запустить сервер"
+        }
+        "Override and save JVM memory in MiB" => "Переопределить и сохранить память JVM в МиБ",
+        "Run in the background (PID file + log file)" => "Запустить в фоне (PID-файл и лог-файл)",
+        "Prepare/update Runa's firewall rules for the server port via the helper" => {
+            "Подготовить/обновить правила фаервола Runa для порта сервера через helper"
+        }
+        "Prepare or remove Runa's firewall rules for a server folder" => {
+            "Подготовить или убрать правила фаервола Runa для папки сервера"
+        }
+        "Override the server's TCP port" => "Переопределить TCP-порт сервера",
+        "Remove Runa's firewall rules instead of creating them" => {
+            "Удалить правила фаервола Runa вместо создания"
+        }
+        "Print JSON" => "Вывести JSON",
+        "Stop a running server" => "Остановить запущенный сервер",
+        "Show whether a server is running" => "Показать, запущен ли сервер",
+        "Manage mods of a server (Modrinth)" => "Управление модами сервера (Modrinth)",
+        "Search Modrinth for this server's version and loader" => {
+            "Поиск модов на Modrinth для версии и загрузчика сервера"
+        }
+        "Print the server's mods folder (drop manual jars here)" => {
+            "Показать папку модов сервера (сюда кладут jar вручную)"
+        }
         // ------------------------------------------------------- CLI errors
         "unknown command: {0}" => "неизвестная команда: {0}",
         "unknown short flag '-{0}' for {1}" => "неизвестный короткий флаг '-{0}' для {1}",
@@ -374,6 +465,73 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "added {0} {1} -> {2}" => "добавлен {0} {1} -> {2}",
         "added {0} -> {1}" => "добавлен {0} -> {1}",
         "removed {0}" => "удалён {0}",
+        // ------------------------------------------------------ CLI servers
+        "no servers yet — create one with: runa server new <name> --version <mc>" => {
+            "серверов пока нет — создайте: runa server new <имя> --version <mc>"
+        }
+        "--loader-version only applies to neoforge servers" => {
+            "--loader-version применим только к neoforge-серверам"
+        }
+        "created server {0} ({1}, {2}) at {3}" => "создан сервер {0} ({1}, {2}) в {3}",
+        "You accept Minecraft EULA? [y/n]: " => "Принимаете Minecraft EULA? [y/n]: ",
+        "note: eula.txt was not created — set eula=true later to accept the Minecraft EULA" => {
+            "примечание: eula.txt не создан — позже поставьте eula=true, чтобы принять Minecraft EULA"
+        }
+        "installed {0} server files in {1} (java {2})" => {
+            "файлы сервера {0} установлены в {1} (java {2})"
+        }
+        "imported server {0} ({1}, {2}, port {3}) at {4}" => {
+            "импортирован сервер {0} ({1}, {2}, порт {3}) в {4}"
+        }
+        "server:   {0}" => "сервер:   {0}",
+        "memory:   {0} MiB" => "память:   {0} МиБ",
+        "eula:     {0}" => "eula:     {0}",
+        "state:    {0}" => "состояние: {0}",
+        "refusing to remove server {0} without --yes (worlds and mods may be lost with --files)" => {
+            "отказ удалять сервер {0} без --yes (с --files миры и моды будут потеряны)"
+        }
+        "removed server {0} and deleted {1}" => "сервер {0} удалён вместе с {1}",
+        "removed server {0} from Runa (files kept in {1})" => {
+            "сервер {0} убран из Runa (файлы сохранены в {1})"
+        }
+        "warning: server port {0} differs from Runa network port {1}; use `runa server start {2} --net` or update the rule" => {
+            "предупреждение: порт сервера {0} отличается от сетевого порта Runa {1}; используйте `runa server start {2} --net` или обновите правило"
+        }
+        "started server {0} in background (pid {1})" => "сервер {0} запущен в фоне (pid {1})",
+        "log: {0}" => "лог: {0}",
+        "stop with: runa server stop {0}" => "остановить: runa server stop {0}",
+        "starting server {0} on port {1} (Ctrl+C or `stop` in console to stop)" => {
+            "запуск сервера {0} на порту {1} (Ctrl+C или `stop` в консоли для остановки)"
+        }
+        "server {0} exited with code {1}" => "сервер {0} завершился с кодом {1}",
+        "server {0} stopped" => "сервер {0} остановлен",
+        "warning: server {0} did not stop within {1}s and was killed (pid {2})" => {
+            "предупреждение: сервер {0} не остановился за {1} с и был убит (pid {2})"
+        }
+        "stopped server {0} (pid {1})" => "сервер {0} остановлен (pid {1})",
+        "server: {0}" => "сервер: {0}",
+        "state:  {0}" => "состояние: {0}",
+        "pid:    {0}" => "pid:    {0}",
+        "stale PID file (process is gone)" => "устаревший PID-файл (процесс завершён)",
+        "port:   {0}" => "порт:   {0}",
+        "folder: {0}" => "папка:  {0}",
+        "Preparing Runa firewall for TCP {0}" => "Подготовка фаервола Runa для TCP {0}",
+        "server reports TCP port {0}; updated zerotierPort in config" => {
+            "сервер сообщил TCP-порт {0}; zerotierPort в конфиге обновлён"
+        }
+        "Runa firewall rule updated for TCP {0}" => "правило фаервола Runa обновлено для TCP {0}",
+        "warning: failed to update Runa firewall for TCP {0}: {1}" => {
+            "предупреждение: не удалось обновить фаервол Runa для TCP {0}: {1}"
+        }
+        "warning: failed to apply server TCP port {0}: {1}" => {
+            "предупреждение: не удалось применить TCP-порт сервера {0}: {1}"
+        }
+        "warning: server port watcher stopped: {0}" => {
+            "предупреждение: наблюдатель порта сервера остановлен: {0}"
+        }
+        "warning: failed to start server port watcher: {0}" => {
+            "предупреждение: не удалось запустить наблюдатель порта сервера: {0}"
+        }
         // --------------------------------------------------------- CLI net
         "Connecting to network {0}" => "Подключение к сети {0}",
         "network not selected: pass --network or `runa config set zerotierNetwork <id>`" => {
@@ -381,6 +539,7 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         }
         "Preparing network" => "Подготовка сети",
         "Updating port" => "Обновление порта",
+        "Removing Runa firewall rules" => "Удаление правил фаервола Runa",
         "Resetting Runa settings" => "Сброс настроек Runa",
         "warning: {0}" => "предупреждение: {0}",
         "Networks: no data" => "Сети: нет данных",
@@ -411,6 +570,11 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "root is required to read nftables" => "нужен root для чтения nftables",
         "nft: table state unavailable ({0})" => "nft: состояние таблицы недоступно ({0})",
         "nft: nft not found" => "nft: nft не найден",
+        "firewall {0}: {1}, Runa rule: {2}" => "фаервол {0}: {1}, правило Runa: {2}",
+        "active" => "активен",
+        "inactive" => "неактивен",
+        "present" => "есть",
+        "absent" => "нет",
         "not installed" => "не установлен",
         "runa-net-helper is not installed — reinstall Runa (./install.sh or the install script)" => {
             "runa-net-helper не установлен — переустановите Runa (./install.sh или скрипт установки)"
@@ -484,6 +648,15 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "failed to pass nft rules: {0}" => "не удалось передать правила nft: {0}",
         "error waiting for nft: {0}" => "ошибка ожидания nft: {0}",
         "nft exited with {0}" => "nft завершился с {0}",
+        "failed to run firewall-cmd: {0}" => "не удалось запустить firewall-cmd: {0}",
+        "firewall-cmd failed: {0}" => "firewall-cmd завершился с ошибкой: {0}",
+        "failed to run ufw: {0}" => "не удалось запустить ufw: {0}",
+        "ufw failed: {0}" => "ufw завершился с ошибкой: {0}",
+        "failed to run {0}: {1}" => "не удалось запустить {0}: {1}",
+        "{0} failed: {1}" => "{0} завершился с ошибкой: {1}",
+        "Apply the firewall rule manually:" => "Примените правило фаервола вручную:",
+        "Failed to configure firewall {0}: {1}" => "Не удалось настроить фаервол {0}: {1}",
+        "Failed to remove firewall {0}: {1}" => "Не удалось удалить правило фаервола {0}: {1}",
         "failed to check the runa_net table: {0}" => "не удалось проверить таблицу runa_net: {0}",
         "nft delete table: {0}" => "nft delete table: {0}",
         "helper state file is corrupted ({0}); run reset or delete {1}" => {
@@ -506,6 +679,9 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Network {0} is prepared: TCP {1} is open only on {2}" => {
             "Сеть {0} подготовлена: TCP {1} открыт только на {2}"
         }
+        "Network {0} is prepared: TCP {1} is open only on {2} ({3})" => {
+            "Сеть {0} подготовлена: TCP {1} открыт только на {2} ({3})"
+        }
         "The network is not prepared yet — run prepare first" => {
             "Сеть ещё не подготовлена — сначала выполните prepare"
         }
@@ -513,6 +689,7 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "nftables (nft) is not installed" => "nftables (nft) не установлен",
         "Failed to update the nftables port: {0}" => "Не удалось обновить порт в nftables: {0}",
         "Runa rule updated: TCP {0} on {1}" => "Правило Runa обновлено: TCP {0} на {1}",
+        "Runa rule updated: TCP {0} on {1} ({2})" => "Правило Runa обновлено: TCP {0} на {1} ({2})",
         "nft not found — delete the inet runa_net table manually" => {
             "nft не найден — таблицу inet runa_net удалите вручную"
         }
@@ -520,9 +697,13 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
             "zerotier-cli не найден — не удалось вернуть allowDefault/allowGlobal"
         }
         "Reset was incomplete: {0}" => "Сброс выполнен не полностью: {0}",
+        "Unprepare was incomplete: {0}" => "Удаление правил выполнено не полностью: {0}",
         "failed to delete {0}: {1}" => "не удалось удалить {0}: {1}",
-        "Runa settings reset: the inet runa_net table is removed and ZeroTier flags are restored" => {
-            "Настройки Runa сброшены: таблица inet runa_net удалена, флаги ZeroTier восстановлены"
+        "Runa firewall rules removed; ZeroTier settings were kept" => {
+            "Правила фаервола Runa удалены; настройки ZeroTier сохранены"
+        }
+        "Runa settings reset: firewall rules are removed and ZeroTier flags are restored" => {
+            "Настройки Runa сброшены: правила фаервола удалены, флаги ZeroTier восстановлены"
         }
         "Root privileges are required to grant ZeroTier access" => {
             "Для выдачи доступа ZeroTier нужны права root"
@@ -601,6 +782,43 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Installed: {0}, errors: {1} — {2}" => "Установлено: {0}, ошибок: {1} — {2}",
         "ZeroTier diagnostics failed: {0}" => "Не удалось выполнить диагностику ZeroTier: {0}",
         "Done" => "Готово",
+        // --------------------------------------------------- local servers GUI
+        "Cannot accept EULA: {0}" => "Не удалось принять EULA: {0}",
+        "Cannot add mod: {0}" => "Не удалось добавить мод: {0}",
+        "Cannot create server: {0}" => "Не удалось создать сервер: {0}",
+        "Cannot import server: {0}" => "Не удалось импортировать сервер: {0}",
+        "Cannot open folder: {0}" => "Не удалось открыть папку: {0}",
+        "Cannot read servers: {0}" => "Не удалось прочитать серверы: {0}",
+        "Cannot remove mod: {0}" => "Не удалось удалить мод: {0}",
+        "Cannot remove server: {0}" => "Не удалось удалить сервер: {0}",
+        "Console input is available only for servers started from Runa" => {
+            "Ввод команд доступен только для серверов, запущенных из Runa"
+        }
+        "Enter a server name" => "Введите имя сервера",
+        "Enter the server folder path" => "Введите путь к папке сервера",
+        "Invalid port: {0}" => "Неверный порт: {0}",
+        "Minecraft EULA accepted for {0}" => "Minecraft EULA принята для {0}",
+        "Mod {0} added" => "Мод {0} добавлен",
+        "Server memory must be greater than 0 MiB" => "Память сервера должна быть больше 0 МиБ",
+        "Server {0} and its files removed" => "Сервер {0} и его файлы удалены",
+        "Server {0} created" => "Сервер {0} создан",
+        "Server {0} imported" => "Сервер {0} импортирован",
+        "Server {0} removed from Runa" => "Сервер {0} удалён из Runa",
+        "Server {0} started (pid {1})" => "Сервер {0} запущен (pid {1})",
+        "Server {0} stopped (code {1})" => "Сервер {0} остановлен (код {1})",
+        "Server {0} was not found" => "Сервер {0} не найден",
+        "Stop server {0} before removing it" => "Остановите сервер {0} перед удалением",
+        "Installing mods ({0})…" => "Установка модов ({0})…",
+        "Installing server {0}…" => "Установка сервера {0}…",
+        "Preparing server {0}…" => "Подготовка сервера {0}…",
+        "Server mods installed: {0}" => "Моды сервера установлены: {0}",
+        "Server {0} files installed" => "Файлы сервера {0} установлены",
+        "Starting server {0}…" => "Запуск сервера {0}…",
+        "Stopping server {0}…" => "Остановка сервера {0}…",
+        "eula.txt is not accepted — accept the Minecraft EULA first" => {
+            "eula.txt не принята — сначала примите Minecraft EULA"
+        }
+        "server memory must be greater than 0 MiB" => "память сервера должна быть больше 0 МиБ",
         // ----------------------------------------------------- GUI CLI help
         "Runa GUI — wrapper over runa-core" => "Runa GUI — обёртка над runa-core",
         "Usage: runa-gui [--version] [--help]" => "Использование: runa-gui [--version] [--help]",
@@ -627,6 +845,31 @@ mod tests {
         assert_eq!(Language::parse("ru"), Some(Language::Ru));
         assert_eq!(Language::parse("de"), None);
         assert_eq!(Language::default(), Language::Auto);
+    }
+
+    #[test]
+    fn parses_locale_files() {
+        assert_eq!(
+            parse_locale_file("LANG=ru_RU.UTF-8\n").as_deref(),
+            Some("ru_RU.UTF-8")
+        );
+        assert_eq!(
+            parse_locale_file("# comment\nexport LANG=\"ru_RU.UTF-8\"\n").as_deref(),
+            Some("ru_RU.UTF-8")
+        );
+        assert_eq!(
+            parse_locale_file("LANG=en_US.UTF-8\nLC_MESSAGES=ru_RU.UTF-8\n").as_deref(),
+            Some("ru_RU.UTF-8")
+        );
+        assert_eq!(
+            parse_locale_file("LC_ALL=C\nLANG=ru_RU.UTF-8\n").as_deref(),
+            Some("C")
+        );
+        assert_eq!(
+            parse_locale_file("LANGUAGE='ru:en'\n").as_deref(),
+            Some("ru:en")
+        );
+        assert_eq!(parse_locale_file("UNRELATED=value\n"), None);
     }
 
     #[test]

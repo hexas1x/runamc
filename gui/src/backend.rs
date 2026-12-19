@@ -1,5 +1,8 @@
 //! QObject facade exposed to QML: builds, shared config, mods and launch glue.
 
+#![allow(clippy::too_many_arguments)]
+
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -13,10 +16,11 @@ use runa_core::launcher::{LaunchSettings, VersionInfo};
 use runa_core::mods;
 use runa_core::net::{self, HelperReport, NetStatus, SavedServer};
 use runa_core::paths::{self, RootPaths};
+use runa_core::server::{ImportOptions, Server, ServerOptions, ServerSnapshot};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::worker::{self, Event, NetRequest, RunRequest};
+use crate::worker::{self, Event, NetRequest, RunRequest, ServerNetRequest};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -64,6 +68,16 @@ pub mod qobject {
         #[qproperty(bool, frameless)]
         #[qproperty(QString, net_json, cxx_name = "netJson")]
         #[qproperty(bool, net_busy, cxx_name = "netBusy")]
+        #[qproperty(QString, servers_json, cxx_name = "serversJson")]
+        #[qproperty(QString, selected_server, cxx_name = "selectedServer")]
+        #[qproperty(QString, server_mods_json, cxx_name = "serverModsJson")]
+        #[qproperty(QString, server_mod_results_json, cxx_name = "serverModResultsJson")]
+        #[qproperty(QString, server_log_text, cxx_name = "serverLogText")]
+        #[qproperty(bool, server_busy, cxx_name = "serverBusy")]
+        #[qproperty(QString, server_busy_name, cxx_name = "serverBusyName")]
+        #[qproperty(QString, server_busy_label, cxx_name = "serverBusyLabel")]
+        #[qproperty(bool, server_mods_busy, cxx_name = "serverModsBusy")]
+        #[qproperty(bool, server_console, cxx_name = "serverConsole")]
         type Backend = super::BackendRust;
 
         #[qinvokable]
@@ -217,6 +231,102 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "dismissLanPort"]
         fn dismiss_lan_port(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "refreshServers"]
+        fn refresh_servers(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "selectServer"]
+        fn select_server(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "createServer"]
+        fn create_server(
+            self: Pin<&mut Self>,
+            name: &QString,
+            version: &QString,
+            loader: &QString,
+            loader_version: &QString,
+            port: i32,
+            memory: i32,
+            accept_eula: bool,
+            install: bool,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "importServer"]
+        fn import_server(
+            self: Pin<&mut Self>,
+            name: &QString,
+            path: &QString,
+            version: &QString,
+            loader: &QString,
+            loader_version: &QString,
+            port: &QString,
+            memory: &QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "removeServer"]
+        fn remove_server(self: Pin<&mut Self>, name: &QString, files: bool);
+
+        #[qinvokable]
+        #[cxx_name = "installServer"]
+        fn install_server(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "startServer"]
+        fn start_server(self: Pin<&mut Self>, name: &QString, memory: i32, use_net: bool);
+
+        #[qinvokable]
+        #[cxx_name = "stopServer"]
+        fn stop_server(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "sendServerCommand"]
+        fn send_server_command(self: Pin<&mut Self>, name: &QString, command: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "acceptServerEula"]
+        fn accept_server_eula(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "prepareServerNet"]
+        fn prepare_server_net(
+            self: Pin<&mut Self>,
+            name: &QString,
+            network: &QString,
+            port: &QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "removeServerNet"]
+        fn remove_server_net(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "searchServerMods"]
+        fn search_server_mods(self: Pin<&mut Self>, name: &QString, query: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "installServerMods"]
+        fn install_server_mods(self: Pin<&mut Self>, name: &QString, slugs_json: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "refreshServerMods"]
+        fn refresh_server_mods(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "addServerModFile"]
+        fn add_server_mod_file(self: Pin<&mut Self>, name: &QString, path: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "removeServerMod"]
+        fn remove_server_mod(self: Pin<&mut Self>, name: &QString, file: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "openServerDir"]
+        fn open_server_dir(self: Pin<&mut Self>, name: &QString, mods: bool);
     }
 }
 
@@ -261,6 +371,16 @@ pub struct BackendRust {
     splash_locked: bool,
     net_json: QString,
     net_busy: bool,
+    servers_json: QString,
+    selected_server: QString,
+    server_mods_json: QString,
+    server_mod_results_json: QString,
+    server_log_text: QString,
+    server_busy: bool,
+    server_busy_name: QString,
+    server_busy_label: QString,
+    server_mods_busy: bool,
+    server_console: bool,
 
     root: PathBuf,
     rt: Runtime,
@@ -280,6 +400,13 @@ pub struct BackendRust {
     session_port: Option<u16>,
     pending_lan_port: Option<u16>,
     auto_session_approved: bool,
+    server_rows: Vec<ServerSnapshot>,
+    selected_server_name: Option<String>,
+    server_log_path: Option<PathBuf>,
+    server_log_offset: u64,
+    server_sessions: HashMap<String, UnboundedSender<String>>,
+    server_busy_labels: HashMap<String, String>,
+    server_load_error: Option<String>,
 }
 
 fn instances_json(instances: &[Instance], root: &RootPaths) -> String {
@@ -312,6 +439,57 @@ fn version_installed(root: &RootPaths, build: &Instance) -> bool {
             .join(format!("{id}.json"))
             .is_file()
     })
+}
+
+fn server_mods_json(server: Option<&Server>) -> String {
+    let mods = server
+        .and_then(|server| server.mods_dir().ok())
+        .and_then(|dir| mods::list_dir(&dir).ok())
+        .unwrap_or_default();
+    serde_json::to_string(&mods).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn build_servers_json(rows: &[ServerSnapshot], config: &Config, helper: &HelperReport) -> String {
+    let state = helper.response.as_ref().and_then(|r| r.state.as_ref());
+    let applied = state.is_some_and(|state| state.applied);
+    let list: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            let mut value = serde_json::to_value(row).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(object) = value.as_object_mut() {
+                object.insert("firewallApplied".into(), serde_json::json!(applied));
+                object.insert(
+                    "firewallPort".into(),
+                    serde_json::json!(state.map(|state| state.port)),
+                );
+                object.insert(
+                    "firewallNetwork".into(),
+                    serde_json::json!(state.map(|state| state.network.clone())),
+                );
+                object.insert(
+                    "firewallPortMatches".into(),
+                    serde_json::json!(applied && state.is_some_and(|state| state.port == row.port)),
+                );
+                object.insert(
+                    "networkSelected".into(),
+                    serde_json::json!(config.zerotier_network.clone()),
+                );
+            }
+            value
+        })
+        .collect();
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn parse_optional_u32(raw: &str) -> anyhow::Result<Option<u32>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value = trimmed
+        .parse::<u32>()
+        .map_err(|_| anyhow::anyhow!("invalid number: {trimmed}"))?;
+    Ok(Some(value))
 }
 
 /// Stable 0..7 index used by QML to pick a card artwork gradient.
@@ -467,6 +645,21 @@ impl Default for BackendRust {
             None,
             None,
         );
+        let (server_list, server_load_error) = match Server::list(&root_paths) {
+            Ok(list) => (list, None),
+            Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+        };
+        let server_rows: Vec<ServerSnapshot> = server_list
+            .iter()
+            .filter_map(|server| server.snapshot().ok())
+            .collect();
+        let servers_json = build_servers_json(&server_rows, &config, &helper_report);
+        let selected_server_name = server_list.first().map(|server| server.name.clone());
+        let selected_server_build = server_list.first().cloned();
+        let server_mods = server_mods_json(selected_server_build.as_ref());
+        let server_log_path = selected_server_build
+            .as_ref()
+            .and_then(|server| server.log_path().ok());
         let config_path = paths::config_file().display().to_string();
         let status = if instances.is_empty() {
             tr("Create your first build")
@@ -522,6 +715,16 @@ impl Default for BackendRust {
             splash_locked,
             net_json: QString::from(net_json.as_str()),
             net_busy: false,
+            servers_json: QString::from(servers_json.as_str()),
+            selected_server: QString::from(selected_server_name.as_deref().unwrap_or_default()),
+            server_mods_json: QString::from(server_mods.as_str()),
+            server_mod_results_json: QString::from("[]"),
+            server_log_text: QString::from(""),
+            server_busy: false,
+            server_busy_name: QString::from(""),
+            server_busy_label: QString::from(""),
+            server_mods_busy: false,
+            server_console: false,
             root,
             rt,
             tx,
@@ -540,6 +743,13 @@ impl Default for BackendRust {
             session_port: None,
             pending_lan_port: None,
             auto_session_approved: false,
+            server_rows,
+            selected_server_name,
+            server_log_path,
+            server_log_offset: 0,
+            server_sessions: HashMap::new(),
+            server_busy_labels: HashMap::new(),
+            server_load_error,
         }
     }
 }
@@ -560,6 +770,7 @@ impl qobject::Backend {
         };
         worker::list_versions(&rt, root, tx, snapshots, jobs);
         self.as_mut().refresh_net();
+        self.as_mut().refresh_servers();
 
         let autostart = self.as_mut().rust_mut().autostart.take();
         if let Some(name) = autostart {
@@ -916,12 +1127,30 @@ impl qobject::Backend {
             rust.selected_build = None;
             rust.log_path = None;
             rust.log_offset = 0;
+            rust.server_rows.clear();
+            rust.selected_server_name = None;
+            rust.server_log_path = None;
+            rust.server_log_offset = 0;
+            rust.server_sessions.clear();
+            rust.server_busy_labels.clear();
+            rust.server_load_error = None;
         }
         self.as_mut()
             .set_root_path(QString::from(path.to_string_lossy().as_ref()));
         self.as_mut().set_log_text(QString::from(""));
+        self.as_mut().set_servers_json(QString::from("[]"));
+        self.as_mut().set_selected_server(QString::from(""));
+        self.as_mut().set_server_mods_json(QString::from("[]"));
+        self.as_mut()
+            .set_server_mod_results_json(QString::from("[]"));
+        self.as_mut().set_server_log_text(QString::from(""));
+        self.as_mut().set_server_busy(false);
+        self.as_mut().set_server_busy_name(QString::from(""));
+        self.as_mut().set_server_busy_label(QString::from(""));
+        self.as_mut().set_server_console(false);
         self.as_mut().persist();
         self.as_mut().reload_instances(None);
+        self.as_mut().reload_servers(None);
         self.as_mut()
             .set_status(QString::from(tr("Data directory changed")));
     }
@@ -1225,6 +1454,440 @@ impl qobject::Backend {
         self.as_mut().publish_net();
     }
 
+    pub fn refresh_servers(mut self: Pin<&mut Self>) {
+        let keep = self.as_ref().rust().selected_server_name.clone();
+        self.as_mut().reload_servers(keep.as_deref());
+    }
+
+    pub fn select_server(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        let exists = self
+            .as_ref()
+            .rust()
+            .server_rows
+            .iter()
+            .any(|server| server.name == name);
+        if !exists {
+            self.as_mut()
+                .set_status(QString::from(tf("Server {0} was not found", &[&name])));
+            return;
+        }
+        self.as_mut().apply_server_selection(Some(name));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_server(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        version: &QString,
+        loader: &QString,
+        loader_version: &QString,
+        port: i32,
+        memory: i32,
+        accept_eula: bool,
+        install: bool,
+    ) {
+        let name = name.to_string().trim().to_string();
+        let version = version.to_string();
+        let loader_name = loader.to_string();
+        let loader_version_raw = loader_version.to_string();
+        let loader_version_trimmed = loader_version_raw.trim();
+        if let Err(error) = (|| -> anyhow::Result<()> {
+            if name.is_empty() {
+                anyhow::bail!("{}", tr("Enter a server name"));
+            }
+            let port = u16::try_from(port)
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or_else(|| anyhow::anyhow!("{}", tr("Port must be in range 1..65535")))?;
+            let memory = u32::try_from(memory)
+                .ok()
+                .filter(|memory| *memory > 0)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{}", tr("Server memory must be greater than 0 MiB"))
+                })?;
+            let loader = Loader::parse(&loader_name)?;
+            let options = ServerOptions {
+                version: version.trim().to_string(),
+                loader,
+                loader_version: (!loader_version_trimmed.is_empty())
+                    .then(|| loader_version_trimmed.to_string()),
+                port,
+                memory_mb: memory,
+                accept_eula,
+            };
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            Server::create(&root, &name, &options)?;
+            Ok(())
+        })() {
+            self.as_mut().set_status(QString::from(tf(
+                "Cannot create server: {0}",
+                &[&format!("{error:#}")],
+            )));
+            return;
+        }
+        self.as_mut().reload_servers(Some(&name));
+        self.as_mut()
+            .set_status(QString::from(tf("Server {0} created", &[&name])));
+        if install {
+            let (rt, tx, root, jobs) = self.as_ref().worker_handle();
+            worker::install_server(&rt, root, tx, name, jobs);
+        }
+    }
+
+    pub fn import_server(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        path: &QString,
+        version: &QString,
+        loader: &QString,
+        loader_version: &QString,
+        port: &QString,
+        memory: &QString,
+    ) {
+        let name = name.to_string().trim().to_string();
+        let result = (|| -> anyhow::Result<Server> {
+            let raw_path = path.to_string();
+            let raw_path = raw_path.trim();
+            if raw_path.is_empty() {
+                anyhow::bail!("{}", tr("Enter the server folder path"));
+            }
+            let raw_version = version.to_string();
+            let raw_version = raw_version.trim();
+            let raw_loader = loader.to_string();
+            let raw_loader = raw_loader.trim();
+            let raw_loader_version = loader_version.to_string();
+            let raw_loader_version = raw_loader_version.trim();
+            let port_raw = port.to_string();
+            let port = parse_optional_u32(&port_raw)?
+                .map(|value| {
+                    u16::try_from(value)
+                        .ok()
+                        .filter(|value| *value > 0)
+                        .ok_or_else(|| anyhow::anyhow!("{}", tr("Port must be in range 1..65535")))
+                })
+                .transpose()?;
+            let memory = parse_optional_u32(&memory.to_string())?;
+            let loader = if raw_loader.is_empty() {
+                None
+            } else {
+                Some(Loader::parse(raw_loader)?)
+            };
+            let overrides = ImportOptions {
+                version: (!raw_version.is_empty()).then(|| raw_version.to_string()),
+                loader,
+                loader_version: (!raw_loader_version.is_empty())
+                    .then(|| raw_loader_version.to_string()),
+                port,
+                memory_mb: memory,
+            };
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            Server::import(&root, &name, std::path::Path::new(raw_path), &overrides)
+        })();
+        match result {
+            Ok(server) => {
+                self.as_mut().reload_servers(Some(&server.name));
+                self.as_mut()
+                    .set_status(QString::from(tf("Server {0} imported", &[&server.name])));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot import server: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn remove_server(mut self: Pin<&mut Self>, name: &QString, files: bool) {
+        let name = name.to_string();
+        let running = self
+            .as_ref()
+            .rust()
+            .server_rows
+            .iter()
+            .find(|server| server.name == name)
+            .is_some_and(|server| server.running);
+        if running {
+            self.as_mut().set_status(QString::from(tf(
+                "Stop server {0} before removing it",
+                &[&name],
+            )));
+            return;
+        }
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        match Server::remove(&root, &name, files) {
+            Ok(_) => {
+                {
+                    let mut rust = self.as_mut().rust_mut();
+                    rust.server_sessions.remove(&name);
+                }
+                self.as_mut().reload_servers(None);
+                self.as_mut().set_status(QString::from(if files {
+                    tf("Server {0} and its files removed", &[&name])
+                } else {
+                    tf("Server {0} removed from Runa", &[&name])
+                }));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot remove server: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn install_server(self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let (rt, tx, root, jobs) = self.as_ref().worker_handle();
+        worker::install_server(&rt, root, tx, name, jobs);
+    }
+
+    pub fn start_server(mut self: Pin<&mut Self>, name: &QString, memory: i32, use_net: bool) {
+        let name = name.to_string();
+        if self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        if memory <= 0 {
+            self.as_mut().set_status(QString::from(tr(
+                "Server memory must be greater than 0 MiB",
+            )));
+            return;
+        }
+        let (rt, tx, root, jobs) = self.as_ref().worker_handle();
+        worker::start_server(&rt, root, tx, name, Some(memory as u32), use_net, jobs);
+    }
+
+    pub fn stop_server(self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::stop_server(&rt, root, tx, name);
+    }
+
+    pub fn send_server_command(mut self: Pin<&mut Self>, name: &QString, command: &QString) {
+        let name = name.to_string();
+        let line = command.to_string().trim().to_string();
+        if line.is_empty() {
+            return;
+        }
+        let sent = self
+            .as_ref()
+            .rust()
+            .server_sessions
+            .get(&name)
+            .map(|sender| sender.send(line.clone()).is_ok());
+        match sent {
+            Some(true) => {}
+            _ => {
+                self.as_mut().set_status(QString::from(tr(
+                    "Console input is available only for servers started from Runa",
+                )));
+            }
+        }
+    }
+
+    pub fn accept_server_eula(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        match Server::load(&root, &name).and_then(|server| server.accept_eula()) {
+            Ok(()) => {
+                self.as_mut().reload_servers(Some(&name));
+                self.as_mut().set_status(QString::from(tf(
+                    "Minecraft EULA accepted for {0}",
+                    &[&name],
+                )));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot accept EULA: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn prepare_server_net(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        network: &QString,
+        port: &QString,
+    ) {
+        let name = name.to_string();
+        if self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let raw_network = network.to_string();
+        let raw_network = raw_network.trim();
+        let network = if raw_network.is_empty() {
+            None
+        } else {
+            match net::normalize_network_id(raw_network) {
+                Ok(network) => Some(network),
+                Err(error) => {
+                    self.as_mut().set_status(QString::from(tf(
+                        "Invalid network ID: {0}",
+                        &[&format!("{error:#}")],
+                    )));
+                    return;
+                }
+            }
+        };
+        let port = match parse_optional_u32(&port.to_string()) {
+            Ok(None) => None,
+            Ok(Some(value)) => match u16::try_from(value).ok().filter(|port| *port > 0) {
+                Some(port) => Some(port),
+                None => {
+                    self.as_mut()
+                        .set_status(QString::from(tr("Port must be in range 1..65535")));
+                    return;
+                }
+            },
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Invalid port: {0}",
+                    &[&format!("{error:#}")],
+                )));
+                return;
+            }
+        };
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::server_net(
+            &rt,
+            root,
+            tx,
+            name,
+            ServerNetRequest::Prepare { network, port },
+        );
+    }
+
+    pub fn remove_server_net(self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::server_net(&rt, root, tx, name, ServerNetRequest::Remove);
+    }
+
+    pub fn search_server_mods(self: Pin<&mut Self>, name: &QString, query: &QString) {
+        let name = name.to_string();
+        if name.is_empty() {
+            return;
+        }
+        let query = query.to_string();
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::search_server_mods(&rt, root, tx, name, query);
+    }
+
+    pub fn install_server_mods(mut self: Pin<&mut Self>, name: &QString, slugs_json: &QString) {
+        let name = name.to_string();
+        if name.is_empty() || self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let slugs: Vec<String> = match serde_json::from_str(&slugs_json.to_string()) {
+            Ok(slugs) => slugs,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(tf("Mod list error: {0}", &[&error])));
+                return;
+            }
+        };
+        if slugs.is_empty() {
+            self.as_mut()
+                .set_status(QString::from(tr("No mod selected")));
+            return;
+        }
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::install_server_mods(&rt, root, tx, name, slugs);
+    }
+
+    pub fn refresh_server_mods(mut self: Pin<&mut Self>) {
+        self.as_mut().reload_server_mods();
+        self.as_mut()
+            .set_server_mod_results_json(QString::from("[]"));
+    }
+
+    pub fn add_server_mod_file(mut self: Pin<&mut Self>, name: &QString, path: &QString) {
+        let name = name.to_string();
+        let source = path.to_string();
+        let result = (|| -> anyhow::Result<String> {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let server = Server::load(&root, &name)?;
+            let dir = server.mods_dir()?;
+            mods::install_file_into(server.loader, &dir, std::path::Path::new(source.trim()))
+        })();
+        match result {
+            Ok(file) => {
+                self.as_mut().reload_server_mods();
+                self.as_mut()
+                    .set_status(QString::from(tf("Mod {0} added", &[&file])));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot add mod: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn remove_server_mod(mut self: Pin<&mut Self>, name: &QString, file: &QString) {
+        let name = name.to_string();
+        let file = file.to_string();
+        let result = (|| -> anyhow::Result<()> {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let server = Server::load(&root, &name)?;
+            mods::remove_in(&server.mods_dir()?, &file)
+        })();
+        match result {
+            Ok(()) => {
+                self.as_mut().reload_server_mods();
+                self.as_mut()
+                    .set_status(QString::from(tf("Mod {0} removed", &[&file])));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot remove mod: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn open_server_dir(mut self: Pin<&mut Self>, name: &QString, mods: bool) {
+        let name = name.to_string();
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        match Server::load(&root, &name) {
+            Ok(server) => {
+                let dir = if mods {
+                    server.mods_dir()
+                } else {
+                    server.folder().map(|path| path.to_path_buf())
+                };
+                match dir {
+                    Ok(dir) => self.as_mut().open_dir(dir),
+                    Err(error) => {
+                        self.as_mut().set_status(QString::from(tf(
+                            "Cannot open folder: {0}",
+                            &[&format!("{error:#}")],
+                        )));
+                    }
+                }
+            }
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
+            }
+        }
+    }
+
     pub fn poll(mut self: Pin<&mut Self>) {
         let mut events = Vec::new();
         {
@@ -1312,16 +1975,94 @@ impl qobject::Backend {
                         rust.helper_report = payload.helper;
                     }
                     self.as_mut().publish_net();
+                    self.as_mut().update_servers_json();
                 }
                 Event::NetAction { text } => {
                     self.as_mut().set_net_busy(false);
                     self.as_mut().set_status(QString::from(text));
                     self.as_mut().refresh_net();
+                    let keep = self.as_ref().rust().selected_server_name.clone();
+                    self.as_mut().reload_servers(keep.as_deref());
+                }
+                Event::NetRefresh => {
+                    let disk = Config::load();
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        rust.config.zerotier_network = disk.zerotier_network;
+                        rust.config.zerotier_port = disk.zerotier_port;
+                        rust.config.zerotier_auto_prepare = disk.zerotier_auto_prepare;
+                    }
+                    self.as_mut().publish_net();
+                    self.as_mut().update_servers_json();
+                    self.as_mut().refresh_net();
+                }
+                Event::ServersChanged => {
+                    let keep = self.as_ref().rust().selected_server_name.clone();
+                    self.as_mut().reload_servers(keep.as_deref());
+                }
+                Event::ServerBusy { name, busy, label } => {
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        if busy {
+                            rust.server_busy_labels.insert(name, label);
+                        } else {
+                            rust.server_busy_labels.remove(&name);
+                        }
+                    }
+                    self.as_mut().update_server_busy_state();
+                }
+                Event::ServerMessage(text) => {
+                    self.as_mut().set_status(QString::from(text));
+                }
+                Event::ServerStarted { name, pid, input } => {
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        rust.server_sessions.insert(name.clone(), input);
+                        if rust.selected_server_name.as_deref() == Some(name.as_str()) {
+                            rust.server_log_offset = 0;
+                        }
+                    }
+                    if self.as_ref().rust().selected_server_name.as_deref() == Some(name.as_str()) {
+                        self.as_mut().set_server_log_text(QString::from(""));
+                    }
+                    self.as_mut().sync_server_console();
+                    self.as_mut().set_status(QString::from(tf(
+                        "Server {0} started (pid {1})",
+                        &[&name, &pid],
+                    )));
+                }
+                Event::ServerExited { name, code } => {
+                    let selected = {
+                        let mut rust = self.as_mut().rust_mut();
+                        rust.server_sessions.remove(&name);
+                        rust.selected_server_name.as_deref() == Some(name.as_str())
+                    };
+                    let _ = selected;
+                    self.as_mut().sync_server_console();
+                    self.as_mut().set_status(QString::from(tf(
+                        "Server {0} stopped (code {1})",
+                        &[&name, &code],
+                    )));
+                }
+                Event::ServerModsBusy(busy) => {
+                    self.as_mut().set_server_mods_busy(busy);
+                }
+                Event::ServerModResults(hits) => {
+                    let count = hits.len();
+                    let json = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
+                    self.as_mut()
+                        .set_server_mod_results_json(QString::from(&json));
+                    self.as_mut()
+                        .set_status(QString::from(tf("Mods found: {0}", &[&count])));
+                }
+                Event::ServerModsChanged => {
+                    self.as_mut().reload_server_mods();
                 }
             }
         }
 
         self.as_mut().tail_log();
+        self.as_mut().tail_server_log();
     }
 }
 
@@ -1550,6 +2291,215 @@ impl qobject::Backend {
         self.as_mut().set_mods_json(QString::from(&json));
     }
 
+    /// Reload dedicated servers from disk and update the selected server.
+    fn reload_servers(mut self: Pin<&mut Self>, want: Option<&str>) {
+        let (want, list_result) = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            let root = RootPaths::new(rust.root.clone());
+            (
+                want.map(str::to_string)
+                    .or_else(|| rust.selected_server_name.clone()),
+                Server::list(&root),
+            )
+        };
+        let (rows, error) = match list_result {
+            Ok(list) => (
+                list.iter()
+                    .filter_map(|server| server.snapshot().ok())
+                    .collect(),
+                None,
+            ),
+            Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+        };
+        if let Some(message) = &error {
+            self.as_mut()
+                .set_status(QString::from(tf("Cannot read servers: {0}", &[message])));
+        }
+        let json = {
+            let mut rust = self.as_mut().rust_mut();
+            rust.server_rows = rows;
+            rust.server_load_error = error;
+            build_servers_json(&rust.server_rows, &rust.config, &rust.helper_report)
+        };
+        self.as_mut().set_servers_json(QString::from(&json));
+        let has_want = want.as_deref().is_some_and(|name| {
+            self.as_ref()
+                .rust()
+                .server_rows
+                .iter()
+                .any(|row| row.name == name)
+        });
+        let chosen = if has_want {
+            want
+        } else {
+            self.as_ref()
+                .rust()
+                .server_rows
+                .first()
+                .map(|row| row.name.clone())
+        };
+        self.as_mut().apply_server_selection(chosen);
+    }
+
+    fn apply_server_selection(mut self: Pin<&mut Self>, name: Option<String>) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let valid = name.as_deref().is_some_and(|name| {
+            self.as_ref()
+                .rust()
+                .server_rows
+                .iter()
+                .any(|row| row.name == name)
+        });
+        let chosen = valid.then_some(name).flatten();
+        let server = chosen
+            .as_deref()
+            .and_then(|name| Server::load(&root, name).ok());
+        let mods_json = server_mods_json(server.as_ref());
+        let log_path = server.as_ref().and_then(|server| server.log_path().ok());
+        let changed = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            rust.selected_server_name != chosen
+        };
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.selected_server_name = chosen.clone();
+            if changed {
+                rust.server_log_path = log_path;
+                rust.server_log_offset = 0;
+            } else if rust.server_log_path.is_none() {
+                rust.server_log_path = log_path;
+            }
+        }
+        let name_string = chosen.unwrap_or_default();
+        self.as_mut()
+            .set_selected_server(QString::from(&name_string));
+        self.as_mut()
+            .set_server_mods_json(QString::from(&mods_json));
+        self.as_mut()
+            .set_server_mod_results_json(QString::from("[]"));
+        if changed {
+            self.as_mut().set_server_log_text(QString::from(""));
+        }
+        self.as_mut().sync_server_console();
+    }
+
+    fn reload_server_mods(mut self: Pin<&mut Self>) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let server = self
+            .as_ref()
+            .rust()
+            .selected_server_name
+            .clone()
+            .and_then(|name| Server::load(&root, &name).ok());
+        let json = server_mods_json(server.as_ref());
+        self.as_mut().set_server_mods_json(QString::from(&json));
+    }
+
+    fn update_servers_json(mut self: Pin<&mut Self>) {
+        let json = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            build_servers_json(&rust.server_rows, &rust.config, &rust.helper_report)
+        };
+        self.as_mut().set_servers_json(QString::from(&json));
+    }
+
+    fn sync_server_console(mut self: Pin<&mut Self>) {
+        let ready = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            rust.selected_server_name
+                .as_ref()
+                .is_some_and(|name| rust.server_sessions.contains_key(name))
+        };
+        self.as_mut().set_server_console(ready);
+    }
+
+    fn update_server_busy_state(mut self: Pin<&mut Self>) {
+        let (any, name, label) = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            let selected = rust
+                .selected_server_name
+                .as_ref()
+                .and_then(|name| {
+                    rust.server_busy_labels
+                        .get(name)
+                        .map(|label| (name.clone(), label.to_string()))
+                })
+                .or_else(|| {
+                    rust.server_busy_labels
+                        .iter()
+                        .next()
+                        .map(|(name, label)| (name.clone(), label.to_string()))
+                });
+            let any = !rust.server_busy_labels.is_empty();
+            match selected {
+                Some((name, label)) => (any, name, label),
+                None => (any, String::new(), String::new()),
+            }
+        };
+        self.as_mut().set_server_busy(any);
+        self.as_mut().set_server_busy_name(QString::from(&name));
+        self.as_mut().set_server_busy_label(QString::from(&label));
+    }
+
+    /// Append whatever the selected dedicated server wrote since the last poll.
+    fn tail_server_log(mut self: Pin<&mut Self>) {
+        let (path, offset) = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            match rust.server_log_path.clone() {
+                Some(path) => (path, rust.server_log_offset),
+                None => return,
+            }
+        };
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(_) => return,
+        };
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let mut reset = false;
+        let mut offset = offset;
+        if len < offset {
+            offset = 0;
+            reset = true;
+        }
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return;
+        }
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+            if reset {
+                let mut rust = self.as_mut().rust_mut();
+                rust.server_log_offset = 0;
+                self.as_mut().set_server_log_text(QString::from(""));
+            }
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.server_log_offset = offset + bytes.len() as u64;
+        }
+        let chunk = String::from_utf8_lossy(&bytes);
+        let existing = if reset {
+            String::new()
+        } else {
+            self.server_log_text().to_string()
+        };
+        let combined = format!("{existing}{chunk}");
+        // Keep the viewer responsive on long-running servers.
+        let trimmed: String = if combined.chars().count() > 120_000 {
+            let skip = combined.chars().count() - 120_000;
+            combined.chars().skip(skip).collect()
+        } else {
+            combined
+        };
+        self.as_mut().set_server_log_text(QString::from(trimmed));
+    }
+
     /// Append whatever the game wrote since the last poll.
     fn tail_log(mut self: Pin<&mut Self>) {
         let (path, offset) = {
@@ -1575,7 +2525,7 @@ impl qobject::Backend {
             rust.log_offset = offset + bytes.len() as u64;
         }
         let chunk = String::from_utf8_lossy(&bytes);
-        let detected = chunk.lines().filter_map(net::parse_lan_port).last();
+        let detected = chunk.lines().filter_map(net::parse_lan_port).next_back();
         let existing = self.log_text().to_string();
         self.as_mut()
             .set_log_text(QString::from(format!("{existing}{chunk}")));
@@ -1612,4 +2562,3 @@ impl qobject::Backend {
         self.as_mut().rust_mut().config = config;
     }
 }
-

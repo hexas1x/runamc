@@ -20,6 +20,7 @@ pub mod meta;
 pub mod mods;
 pub mod net;
 pub mod paths;
+pub mod server;
 
 /// Launcher engine version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

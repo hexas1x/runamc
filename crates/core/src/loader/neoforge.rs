@@ -1,7 +1,7 @@
 //! NeoForge: resolve a loader version for a Minecraft version and build the
 //! installer URL.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Client;
 use serde::Deserialize;
 
@@ -153,6 +153,64 @@ pub async fn install(
     }
 
     Ok(version_id)
+}
+
+/// Install a NeoForge dedicated server into `server_dir` (`--installServer`).
+///
+/// Produces `libraries/`, `user_jvm_args.txt` and `run.sh`; the server is then
+/// started with `@libraries/net/neoforged/neoforge/<loader>/unix_args.txt nogui`.
+pub async fn install_server(
+    client: &Client,
+    root: &RootPaths,
+    mc: &str,
+    explicit_loader: Option<&str>,
+    java: &std::path::Path,
+    server_dir: &std::path::Path,
+) -> Result<String> {
+    let versions = list_versions(client).await?;
+    let loader = resolve_loader(&versions, mc, explicit_loader)?.to_string();
+
+    let cache = root.root().join("installers");
+    let jar = cache.join(format!("neoforge-{loader}-installer.jar"));
+    download(
+        client,
+        &DownloadTask::new(
+            installer_url(&loader),
+            jar.clone(),
+            None,
+            None,
+            format!("neoforge-{loader} installer"),
+        ),
+    )
+    .await?;
+
+    std::fs::create_dir_all(server_dir)
+        .with_context(|| format!("create {}", server_dir.display()))?;
+
+    let status = tokio::process::Command::new(java)
+        .current_dir(server_dir)
+        .arg("-jar")
+        .arg(&jar)
+        .arg("--installServer")
+        .arg(server_dir)
+        .status()
+        .await
+        .with_context(|| format!("run NeoForge server installer with {}", java.display()))?;
+    if !status.success() {
+        bail!("NeoForge server installer failed with {status}");
+    }
+
+    let args = server_dir
+        .join("libraries/net/neoforged/neoforge")
+        .join(&loader)
+        .join("unix_args.txt");
+    if !args.is_file() {
+        bail!(
+            "NeoForge installer finished but {} is missing",
+            args.display()
+        );
+    }
+    Ok(loader)
 }
 
 /// The `id` from `version.json` embedded in the installer jar.

@@ -1304,11 +1304,12 @@ dependencies = [
 
 [[package]]
 name = "runa-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "futures",
  "hex",
+ "libc",
  "md-5",
  "reqwest",
  "serde",
@@ -1322,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "runa-gui"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "cxx",
