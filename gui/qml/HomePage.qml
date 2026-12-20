@@ -177,13 +177,6 @@ Item {
                         color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.4)
                     }
                     RBadge {
-                        text: root.build.loader
-                            ? (root.build.loader === "vanilla" ? "VANILLA" : root.build.loader.toUpperCase())
-                            : "—"
-                        tone: root.build.loader && root.build.loader !== "vanilla" ? "accent" : "neutral"
-                        small: true
-                    }
-                    RBadge {
                         text: root.installed ? qsTr("INSTALLED") : qsTr("INSTALL REQUIRED")
                         tone: root.installed ? "ok" : "warn"
                         small: true
@@ -203,11 +196,11 @@ Item {
                 }
 
                 Text {
+                    visible: root.buildName !== ""
                     text: root.buildName !== ""
                         ? "Minecraft " + (root.build.version || "—")
                             + (root.build.loaderVersion ? "  ·  NeoForge " + root.build.loaderVersion : "")
-                            + "  ·  " + (root.build.installed ? qsTr("files are ready") : qsTr("will be downloaded on launch"))
-                        : qsTr("A build combines a version, loader, mods and worlds in a separate folder.")
+                        : ""
                     color: Theme.muted
                     font.pixelSize: Theme.fontMd
                     elide: Text.ElideRight
@@ -238,10 +231,10 @@ Item {
                     RButton {
                         variant: "tonal"
                         size: "lg"
-                        icon: "box"
-                        text: qsTr("Mods")
+                        icon: "layers"
+                        text: qsTr("Content")
                         visible: root.buildName !== ""
-                        onClicked: app.showPage("mods")
+                        onClicked: app.showPage("content")
                     }
                     RButton {
                         variant: "ghost"
@@ -424,11 +417,6 @@ Item {
                         color: Theme.text
                         font.pixelSize: Theme.fontXl
                         font.weight: Font.DemiBold
-                    }
-                    Text {
-                        text: qsTr("Create a build: version, loader and a folder for mods.")
-                        color: Theme.muted
-                        font.pixelSize: Theme.fontMd
                     }
                     RButton {
                         Layout.alignment: Qt.AlignHCenter

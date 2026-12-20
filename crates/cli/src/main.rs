@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -9,6 +9,7 @@ use reqwest::Client;
 use runa_core::auth::offline::OfflineAccount;
 use runa_core::command::{LaunchCommand, LaunchOptions};
 use runa_core::config::Config;
+use runa_core::content::{self, ContentKind};
 use runa_core::download::DownloadTask;
 use runa_core::http;
 use runa_core::i18n::{self, tf, tr};
@@ -21,6 +22,7 @@ use runa_core::meta::manifest::VersionManifest;
 use runa_core::meta::rules::{Env, Features};
 use runa_core::meta::version::VersionJson;
 use runa_core::net;
+use runa_core::packhost::PackHost;
 use runa_core::paths::RootPaths;
 use runa_core::server::{
     DEFAULT_MEMORY_MB, DEFAULT_PORT, DEFAULT_STOP_TIMEOUT, ImportOptions, Server, ServerOptions,
@@ -204,7 +206,21 @@ enum InstanceAction {
     Mods {
         name: String,
         #[command(subcommand)]
-        action: ModsAction,
+        action: ContentAction,
+    },
+    /// Manage resource packs of a build (Modrinth or local .zip)
+    #[command(alias = "rp", alias = "resource-packs")]
+    Resourcepacks {
+        name: String,
+        #[command(subcommand)]
+        action: ContentAction,
+    },
+    /// Manage shader packs of a build (Modrinth or local .zip)
+    #[command(alias = "shaderpacks", alias = "shader-packs")]
+    Shaders {
+        name: String,
+        #[command(subcommand)]
+        action: ContentAction,
     },
     /// Install (if needed) and launch a build
     Launch {
@@ -331,6 +347,16 @@ enum ServerAction {
         #[arg(long)]
         files: bool,
     },
+    /// Delete the server's worlds so a fresh map is generated on next start
+    Wipe {
+        name: String,
+        /// Do not ask for confirmation
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
     /// Install (if needed) and start a server
     Start {
         name: String,
@@ -373,7 +399,14 @@ enum ServerAction {
     Mods {
         name: String,
         #[command(subcommand)]
-        action: ModsAction,
+        action: ContentAction,
+    },
+    /// Manage resource packs of a server (Modrinth, local .zip, active pack)
+    #[command(alias = "rp", alias = "resource-packs")]
+    Resourcepacks {
+        name: String,
+        #[command(subcommand)]
+        action: ResourcePackAction,
     },
     /// Internal: watch a detached server log for the port Minecraft opened
     #[command(hide = true)]
@@ -387,8 +420,8 @@ enum ServerAction {
 }
 
 #[derive(Subcommand)]
-enum ModsAction {
-    /// List installed mod jars
+enum ContentAction {
+    /// List installed files
     List,
     /// Search Modrinth for this build's version and loader
     Search {
@@ -396,14 +429,71 @@ enum ModsAction {
         #[arg(short = 'l', long, default_value_t = 10)]
         limit: usize,
     },
-    /// Download a mod by project slug (e.g. `jei`) into mods/
+    /// Download a project by slug (e.g. `jei`) into its folder
     Add { project: String },
-    /// Copy a locally downloaded .jar into mods/
+    /// Copy a locally downloaded file into its folder
     AddFile { path: PathBuf },
-    /// Delete a mod jar by file name
+    /// Copy every mod/pack file from a folder, skipping duplicates
+    AddFolder { path: PathBuf },
+    /// Delete a file by name
     Remove { file: String },
-    /// Print the build's mods folder (drop manual jars here)
+    /// Print the content folder (drop manual files here)
     Dir,
+}
+
+#[derive(Subcommand)]
+enum ResourcePackAction {
+    /// List installed resource pack files
+    List,
+    /// Search Modrinth for this server's version
+    Search {
+        query: String,
+        #[arg(short = 'l', long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Download a resource pack by slug into resourcepacks/
+    Add { project: String },
+    /// Copy a locally downloaded .zip into resourcepacks/
+    AddFile { path: PathBuf },
+    /// Copy every resource pack .zip from a folder, skipping duplicates
+    AddFolder { path: PathBuf },
+    /// Delete a resource pack file by name
+    Remove { file: String },
+    /// Print the server's resourcepacks folder (drop manual zips here)
+    Dir,
+    /// Advertise a local pack to joining players (writes server.properties)
+    Use {
+        /// File name inside resourcepacks/
+        file: String,
+        /// Public http(s) URL clients can download the pack from
+        #[arg(short = 'u', long)]
+        url: String,
+        /// Kick clients that decline the pack (require-resource-pack)
+        #[arg(long)]
+        require: bool,
+    },
+    /// Host a local pack from this PC over HTTP and advertise it (Ctrl+C stops)
+    Serve {
+        /// File name inside resourcepacks/
+        file: String,
+        /// TCP port (0 picks a free one)
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Host/IP put into the download URL (defaults to the ZeroTier/LAN address)
+        #[arg(long)]
+        host: Option<String>,
+        /// Kick clients that decline the pack (require-resource-pack)
+        #[arg(long)]
+        require: bool,
+    },
+    /// Stop advertising a resource pack
+    Off,
+    /// Show the pack currently advertised in server.properties
+    Status {
+        /// Print JSON
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -489,6 +579,31 @@ fn localized_cli() -> clap::Command {
     }
     fn arg(cmd: &mut clap::Command, id: &str, key: &'static str) {
         *cmd = cmd.clone().mut_arg(id, |a| a.help(tr(key).to_string()));
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn content_subcommands(
+        c: &mut clap::Command,
+        name: &str,
+        about_key: &'static str,
+        list_key: &'static str,
+        search_key: &'static str,
+        add_key: &'static str,
+        add_file_key: &'static str,
+        add_folder_key: &'static str,
+        remove_key: &'static str,
+        dir_key: &'static str,
+    ) {
+        let m = sub(c, &[name]);
+        about(m, about_key);
+        about(sub(m, &["list"]), list_key);
+        let s = sub(m, &["search"]);
+        about(s, search_key);
+        arg(s, "limit", "Maximum number of results");
+        about(sub(m, &["add"]), add_key);
+        about(sub(m, &["add-file"]), add_file_key);
+        about(sub(m, &["add-folder"]), add_folder_key);
+        about(sub(m, &["remove"]), remove_key);
+        about(sub(m, &["dir"]), dir_key);
     }
 
     {
@@ -616,10 +731,38 @@ fn localized_cli() -> clap::Command {
             sub(m, &["add-file"]),
             "Copy a locally downloaded .jar into mods/",
         );
+        about(
+            sub(m, &["add-folder"]),
+            "Copy every .jar from a folder into mods/, skipping duplicates",
+        );
         about(sub(m, &["remove"]), "Delete a mod jar by file name");
         about(
             sub(m, &["dir"]),
             "Print the build's mods folder (drop manual jars here)",
+        );
+        content_subcommands(
+            c,
+            "resourcepacks",
+            "Manage resource packs of a build (Modrinth or local .zip)",
+            "List installed resource pack files",
+            "Search Modrinth for this build's version",
+            "Download a resource pack by slug into resourcepacks/",
+            "Copy a locally downloaded .zip into resourcepacks/",
+            "Copy every .zip from a folder into resourcepacks/, skipping duplicates",
+            "Delete a resource pack file by name",
+            "Print the build's resourcepacks folder (drop manual zips here)",
+        );
+        content_subcommands(
+            c,
+            "shaders",
+            "Manage shader packs of a build (Modrinth or local .zip)",
+            "List installed shader pack files",
+            "Search Modrinth for this build's version and loader",
+            "Download a shader pack by slug into shaderpacks/",
+            "Copy a locally downloaded .zip into shaderpacks/",
+            "Copy every .zip from a folder into shaderpacks/, skipping duplicates",
+            "Delete a shader pack file by name",
+            "Print the build's shaderpacks folder (drop manual zips here)",
         );
     }
     {
@@ -685,6 +828,15 @@ fn localized_cli() -> clap::Command {
             );
         }
         {
+            let s = sub(c, &["wipe"]);
+            about(
+                s,
+                "Delete the server's worlds so a fresh map is generated on next start",
+            );
+            arg(s, "yes", "Do not ask for confirmation");
+            arg(s, "json", "Print JSON");
+        }
+        {
             let s = sub(c, &["start"]);
             about(s, "Install (if needed) and start a server");
             arg(s, "memory", "Override and save JVM memory in MiB");
@@ -736,11 +888,50 @@ fn localized_cli() -> clap::Command {
             sub(m, &["add-file"]),
             "Copy a locally downloaded .jar into mods/",
         );
+        about(
+            sub(m, &["add-folder"]),
+            "Copy every .jar from a folder into mods/, skipping duplicates",
+        );
         about(sub(m, &["remove"]), "Delete a mod jar by file name");
         about(
             sub(m, &["dir"]),
             "Print the server's mods folder (drop manual jars here)",
         );
+        content_subcommands(
+            c,
+            "resourcepacks",
+            "Manage resource packs of a server (Modrinth, local .zip, active pack)",
+            "List installed resource pack files",
+            "Search Modrinth for this server's version",
+            "Download a resource pack by slug into resourcepacks/",
+            "Copy a locally downloaded .zip into resourcepacks/",
+            "Copy every .zip from a folder into resourcepacks/, skipping duplicates",
+            "Delete a resource pack file by name",
+            "Print the server's resourcepacks folder (drop manual zips here)",
+        );
+        {
+            let rp = sub(c, &["resourcepacks"]);
+            let s = sub(rp, &["use"]);
+            about(
+                s,
+                "Advertise a local pack to joining players (writes server.properties)",
+            );
+            arg(s, "file", "File name inside resourcepacks/");
+            arg(
+                s,
+                "url",
+                "Public http(s) URL clients can download the pack from",
+            );
+            arg(
+                s,
+                "require",
+                "Kick clients that decline the pack (require-resource-pack)",
+            );
+            about(sub(rp, &["off"]), "Stop advertising a resource pack");
+            let s = sub(rp, &["status"]);
+            about(s, "Show the pack currently advertised in server.properties");
+            arg(s, "json", "Print JSON");
+        }
     }
     {
         let c = sub(&mut cmd, &["net"]);
@@ -843,7 +1034,7 @@ fn help_cmd(path: &[String]) -> Result<()> {
                 "  runa -Bi[j] <name>               build info",
                 "  runa -Br[y] <name>               remove build",
                 "  runa -Bp[dn] <name>              launch build",
-                "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|r <file>|d]  build mods",
+                "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|F <dir>|r <file>|d]  build mods",
                 "  runa -Z[sj]                      net status (s status, j json)",
                 "  runa -Zj <network>               net join",
                 "  runa -Zp [-n network] [-p port]  net prepare",
@@ -1026,6 +1217,7 @@ fn expand_builds(mods: &str, out: &mut Vec<String>) -> Result<()> {
                 Some('s') => out.push("search".to_string()),
                 Some('a') => out.push("add".to_string()),
                 Some('f') => out.push("add-file".to_string()),
+                Some('F') => out.push("add-folder".to_string()),
                 Some('r') => out.push("remove".to_string()),
                 Some('d') => out.push("dir".to_string()),
                 Some(ch) => anyhow::bail!("{}", tf("unknown build mods action '-Bm{0}'", &[&ch])),
@@ -1726,75 +1918,15 @@ async fn instance_cmd(action: InstanceAction) -> Result<()> {
         }
         InstanceAction::Mods { name, action } => {
             let build = Instance::load(&paths, &name)?;
-            let client = http::client()?;
-            match action {
-                ModsAction::List => {
-                    let mods = runa_core::mods::list(&paths, &build)?;
-                    if mods.is_empty() {
-                        println!("{}", tf("no mods in {0}", &[&name]));
-                    } else {
-                        for file in mods {
-                            println!("{file}");
-                        }
-                    }
-                }
-                ModsAction::Search { query, limit } => {
-                    let hits = runa_core::mods::search(
-                        &client,
-                        &query,
-                        &build.version,
-                        build.loader,
-                        limit,
-                    )
-                    .await?;
-                    if hits.is_empty() {
-                        println!("{}", tf("nothing found for \"{0}\"", &[&query]));
-                    }
-                    for hit in hits {
-                        println!(
-                            "{:<28} {:>10}  {}",
-                            hit.slug,
-                            hit.downloads,
-                            hit.description.lines().next().unwrap_or("")
-                        );
-                    }
-                }
-                ModsAction::Add { project } => {
-                    let installed =
-                        runa_core::mods::install(&client, &paths, &build, &project).await?;
-                    println!(
-                        "{}",
-                        tf(
-                            "added {0} {1} -> {2}",
-                            &[
-                                &installed.name,
-                                &installed.version,
-                                &installed.path.display()
-                            ]
-                        )
-                    );
-                }
-                ModsAction::AddFile { path } => {
-                    let file = runa_core::mods::install_file(&paths, &build, &path)?;
-                    println!(
-                        "{}",
-                        tf(
-                            "added {0} -> {1}",
-                            &[
-                                &path.display(),
-                                &build.mods_dir(&paths).join(&file).display()
-                            ]
-                        )
-                    );
-                }
-                ModsAction::Remove { file } => {
-                    runa_core::mods::remove(&paths, &build, &file)?;
-                    println!("{}", tf("removed {0}", &[&file]));
-                }
-                ModsAction::Dir => {
-                    println!("{}", build.mods_dir(&paths).display());
-                }
-            }
+            content_cmd(ContentKind::Mod, &build, &paths, action).await?;
+        }
+        InstanceAction::Resourcepacks { name, action } => {
+            let build = Instance::load(&paths, &name)?;
+            content_cmd(ContentKind::ResourcePack, &build, &paths, action).await?;
+        }
+        InstanceAction::Shaders { name, action } => {
+            let build = Instance::load(&paths, &name)?;
+            content_cmd(ContentKind::Shader, &build, &paths, action).await?;
         }
         InstanceAction::Launch {
             name,
@@ -1818,15 +1950,8 @@ fn server_json(server: &Server) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(server.snapshot()?)?)
 }
 
-fn prepare_net_for_port(config: &Config, port: u16) -> Result<()> {
-    let network = config.zerotier_network.clone().ok_or_else(|| {
-        anyhow::anyhow!(
-            "{}",
-            tr("network not selected: pass --network or `runa config set zerotierNetwork <id>`")
-        )
-    })?;
-    let port_text = port.to_string();
-    let response = invoke_net_helper(&["prepare", "--network", &network, "--port", &port_text])?;
+fn prepare_net_for_port(server: &Server, port: u16) -> Result<()> {
+    let response = runa_core::server::prepare_server_network(server, None, Some(port))?;
     print_helper_message(
         &response,
         &tf("Preparing Runa firewall for TCP {0}", &[&port]),
@@ -2029,6 +2154,41 @@ async fn server_cmd(action: ServerAction) -> Result<()> {
                 );
             }
         }
+        ServerAction::Wipe { name, yes, json } => {
+            if !yes {
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "refusing to wipe server {0} without --yes (all worlds will be deleted)",
+                        &[&name]
+                    )
+                );
+            }
+            let server = Server::load(&paths, &name)?;
+            let result = server.wipe_worlds()?;
+            if json {
+                let value = serde_json::json!({
+                    "server": server.name,
+                    "removed": result.removed,
+                    "freedBytes": result.freed_bytes,
+                });
+                print_json(&value)?;
+            } else if result.removed.is_empty() {
+                println!("{}", tf("no worlds found on server {0}", &[&server.name]));
+            } else {
+                println!(
+                    "{}",
+                    tf(
+                        "wiped worlds of server {0}: {1} folder(s) removed, {2} freed",
+                        &[
+                            &server.name,
+                            &result.removed.len(),
+                            &runa_core::server::format_bytes(result.freed_bytes)
+                        ]
+                    )
+                );
+            }
+        }
         ServerAction::Net {
             name,
             port,
@@ -2071,10 +2231,19 @@ async fn server_cmd(action: ServerAction) -> Result<()> {
                 server.memory_mb = memory;
                 server.save()?;
             }
+            if server.reconcile_hosted_resource_pack()?.is_some() {
+                eprintln!(
+                    "{}",
+                    tf(
+                        "Resource pack host is not running; resource pack disabled on server {0}",
+                        &[&server.name]
+                    )
+                );
+            }
             let port = server.effective_port()?;
             let mut cfg = Config::load();
             if net {
-                prepare_net_for_port(&cfg, port)?;
+                prepare_net_for_port(&server, port)?;
                 cfg.zerotier_port = port;
                 cfg.save()?;
             } else if cfg.zerotier_port != port {
@@ -2172,6 +2341,10 @@ async fn server_cmd(action: ServerAction) -> Result<()> {
             let server = Server::load(&paths, &name)?;
             server_mods(&paths, &server, action).await?;
         }
+        ServerAction::Resourcepacks { name, action } => {
+            let mut server = Server::load(&paths, &name)?;
+            server_resourcepacks(&mut server, action).await?;
+        }
         ServerAction::Watch { name, pid, offset } => {
             let server = Server::load(&paths, &name)?;
             server.watch_runtime_port(pid, offset).await?;
@@ -2223,24 +2396,93 @@ fn ask_accept_eula() -> bool {
     )
 }
 
-async fn server_mods(_paths: &RootPaths, server: &Server, action: ModsAction) -> Result<()> {
+async fn content_cmd(
+    kind: ContentKind,
+    build: &Instance,
+    root: &RootPaths,
+    action: ContentAction,
+) -> Result<()> {
+    let dir = build.dir(root).join(kind.folder());
+    content_action(
+        kind,
+        &build.name,
+        &build.version,
+        build.loader,
+        &dir,
+        action,
+    )
+    .await
+}
+
+fn report_folder_import(
+    kind: ContentKind,
+    dir: &Path,
+    source: &Path,
+    import: &content::FolderImport,
+) {
+    println!(
+        "{}",
+        tf(
+            "added {0} {1} from {2} -> {3}",
+            &[
+                &import.added().to_string(),
+                &kind.label(),
+                &source.display(),
+                &dir.display()
+            ]
+        )
+    );
+    for (from, to) in &import.renamed {
+        println!(
+            "{}",
+            tf("renamed {0} -> {1} (name already taken)", &[from, to])
+        );
+    }
+    if !import.duplicates.is_empty() {
+        println!(
+            "{}",
+            tf(
+                "skipped {0} duplicate(s): {1}",
+                &[
+                    &import.duplicates.len().to_string(),
+                    &import.duplicates.join(", ")
+                ]
+            )
+        );
+    }
+    if !import.ignored.is_empty() {
+        println!(
+            "{}",
+            tf(
+                "ignored {0} file(s) that are not {1}",
+                &[&import.ignored.len().to_string(), &kind.label()]
+            )
+        );
+    }
+}
+
+async fn content_action(
+    kind: ContentKind,
+    owner: &str,
+    version: &str,
+    loader: Loader,
+    dir: &Path,
+    action: ContentAction,
+) -> Result<()> {
     let client = http::client()?;
-    let mods_dir = server.mods_dir()?;
     match action {
-        ModsAction::List => {
-            let mods = runa_core::mods::list_dir(&mods_dir)?;
-            if mods.is_empty() {
-                println!("{}", tf("no mods in {0}", &[&server.name]));
+        ContentAction::List => {
+            let files = content::list(kind, dir)?;
+            if files.is_empty() {
+                println!("{}", tf("no {0} in {1}", &[&kind.label(), &owner]));
             } else {
-                for file in mods {
+                for file in files {
                     println!("{file}");
                 }
             }
         }
-        ModsAction::Search { query, limit } => {
-            let hits =
-                runa_core::mods::search(&client, &query, &server.version, server.loader, limit)
-                    .await?;
+        ContentAction::Search { query, limit } => {
+            let hits = content::search(kind, &client, &query, version, loader, limit).await?;
             if hits.is_empty() {
                 println!("{}", tf("nothing found for \"{0}\"", &[&query]));
             }
@@ -2253,12 +2495,107 @@ async fn server_mods(_paths: &RootPaths, server: &Server, action: ModsAction) ->
                 );
             }
         }
-        ModsAction::Add { project } => {
-            let installed = runa_core::mods::install_into(
+        ContentAction::Add { project } => {
+            let installed = content::install(kind, &client, version, loader, dir, &project).await?;
+            println!(
+                "{}",
+                tf(
+                    "added {0} {1} -> {2}",
+                    &[
+                        &installed.name,
+                        &installed.version,
+                        &installed.path.display()
+                    ]
+                )
+            );
+        }
+        ContentAction::AddFile { path } => {
+            let file = content::install_file(kind, loader, dir, &path)?;
+            println!(
+                "{}",
+                tf(
+                    "added {0} -> {1}",
+                    &[&path.display(), &dir.join(&file).display()]
+                )
+            );
+        }
+        ContentAction::AddFolder { path } => {
+            let import = content::install_folder(kind, loader, dir, &path)?;
+            report_folder_import(kind, dir, &path, &import);
+        }
+        ContentAction::Remove { file } => {
+            content::remove(dir, &file)?;
+            println!("{}", tf("removed {0}", &[&file]));
+        }
+        ContentAction::Dir => {
+            println!("{}", dir.display());
+        }
+    }
+    Ok(())
+}
+
+async fn server_mods(_paths: &RootPaths, server: &Server, action: ContentAction) -> Result<()> {
+    let dir = server.mods_dir()?;
+    content_action(
+        ContentKind::Mod,
+        &server.name,
+        &server.version,
+        server.loader,
+        &dir,
+        action,
+    )
+    .await
+}
+
+async fn server_resourcepacks(server: &mut Server, action: ResourcePackAction) -> Result<()> {
+    let dir = server.resourcepacks_dir()?;
+    let client = http::client()?;
+    match action {
+        ResourcePackAction::List => {
+            let files = content::list(ContentKind::ResourcePack, &dir)?;
+            if files.is_empty() {
+                println!(
+                    "{}",
+                    tf(
+                        "no {0} in {1}",
+                        &[&ContentKind::ResourcePack.label(), &server.name]
+                    )
+                );
+            } else {
+                for file in files {
+                    println!("{file}");
+                }
+            }
+        }
+        ResourcePackAction::Search { query, limit } => {
+            let hits = content::search(
+                ContentKind::ResourcePack,
+                &client,
+                &query,
+                &server.version,
+                server.loader,
+                limit,
+            )
+            .await?;
+            if hits.is_empty() {
+                println!("{}", tf("nothing found for \"{0}\"", &[&query]));
+            }
+            for hit in hits {
+                println!(
+                    "{:<28} {:>10}  {}",
+                    hit.slug,
+                    hit.downloads,
+                    hit.description.lines().next().unwrap_or("")
+                );
+            }
+        }
+        ResourcePackAction::Add { project } => {
+            let installed = content::install(
+                ContentKind::ResourcePack,
                 &client,
                 &server.version,
                 server.loader,
-                &mods_dir,
+                &dir,
                 &project,
             )
             .await?;
@@ -2274,22 +2611,177 @@ async fn server_mods(_paths: &RootPaths, server: &Server, action: ModsAction) ->
                 )
             );
         }
-        ModsAction::AddFile { path } => {
-            let file = runa_core::mods::install_file_into(server.loader, &mods_dir, &path)?;
+        ResourcePackAction::AddFile { path } => {
+            let file =
+                content::install_file(ContentKind::ResourcePack, server.loader, &dir, &path)?;
             println!(
                 "{}",
                 tf(
                     "added {0} -> {1}",
-                    &[&path.display(), &mods_dir.join(&file).display()]
+                    &[&path.display(), &dir.join(&file).display()]
                 )
             );
         }
-        ModsAction::Remove { file } => {
-            runa_core::mods::remove_in(&mods_dir, &file)?;
+        ResourcePackAction::AddFolder { path } => {
+            let import =
+                content::install_folder(ContentKind::ResourcePack, server.loader, &dir, &path)?;
+            report_folder_import(ContentKind::ResourcePack, &dir, &path, &import);
+        }
+        ResourcePackAction::Remove { file } => {
+            content::remove(&dir, &file)?;
             println!("{}", tf("removed {0}", &[&file]));
         }
-        ModsAction::Dir => {
-            println!("{}", mods_dir.display());
+        ResourcePackAction::Dir => {
+            println!("{}", dir.display());
+        }
+        ResourcePackAction::Use { file, url, require } => {
+            let status = server.set_resource_pack(&file, &url, require)?;
+            println!(
+                "{}",
+                tf(
+                    "serving resource pack {0} to players: {1}",
+                    &[&file, &status.url.as_deref().unwrap_or("")]
+                )
+            );
+            println!(
+                "{}",
+                tf("sha1:     {0}", &[&status.sha1.as_deref().unwrap_or("")])
+            );
+            println!(
+                "{}",
+                tf(
+                    "required: {0}",
+                    &[&if status.required { "yes" } else { "no" }]
+                )
+            );
+        }
+        ResourcePackAction::Serve {
+            file,
+            port,
+            host,
+            require,
+        } => {
+            if file.contains('/') || file.contains('\\') || file.contains("..") {
+                anyhow::bail!("{}", tf("invalid resource pack file name: {0}", &[&file]));
+            }
+            let path = dir.join(&file);
+            if !path.is_file() {
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "resource pack not found in {0}: {1}",
+                        &[&dir.display().to_string(), &file]
+                    )
+                );
+            }
+            let config = Config::load();
+            let host = match host {
+                Some(host) => host,
+                None => {
+                    let resolved =
+                        runa_core::packhost::default_host(config.zerotier_network.as_deref());
+                    if resolved == "127.0.0.1" {
+                        eprintln!(
+                            "{}",
+                            tr(
+                                "warning: no ZeroTier or LAN address found; friends cannot reach 127.0.0.1"
+                            )
+                        );
+                    }
+                    resolved
+                }
+            };
+            let helper_applied = net::fetch_helper_report()
+                .response
+                .and_then(|response| response.state)
+                .is_some_and(|state| state.applied);
+            let host_handle = PackHost::start(path, host, port).await?;
+            let mut pack_port_open = false;
+            if helper_applied {
+                if let Err(error) = net::invoke_net_helper(&[
+                    "pack-port",
+                    "--port",
+                    &host_handle.addr.port().to_string(),
+                ]) {
+                    host_handle.stop();
+                    return Err(anyhow::anyhow!(
+                        "{}",
+                        tf(
+                            "Resource pack was not offered: the firewall port could not be opened: {0}",
+                            &[&format!("{error:#}")]
+                        )
+                    ));
+                }
+                pack_port_open = true;
+            }
+            let status = match server.set_hosted_resource_pack(&file, &host_handle.url, require) {
+                Ok(status) => status,
+                Err(error) => {
+                    if pack_port_open {
+                        let _ = net::invoke_net_helper(&["pack-port", "--port", "0"]);
+                    }
+                    host_handle.stop();
+                    return Err(error);
+                }
+            };
+            println!(
+                "{}",
+                tf(
+                    "serving {0} at {1}; press Ctrl+C to stop",
+                    &[&file, &status.url.as_deref().unwrap_or("")]
+                )
+            );
+            tokio::signal::ctrl_c().await?;
+            if server.resource_pack_status().ok().and_then(|s| s.url) == status.url {
+                server.clear_resource_pack()?;
+            }
+            host_handle.stop();
+            if pack_port_open
+                && let Err(error) = net::invoke_net_helper(&["pack-port", "--port", "0"])
+            {
+                eprintln!(
+                    "{}",
+                    tf(
+                        "warning: could not close the pack host firewall port: {0}",
+                        &[&format!("{error:#}")]
+                    )
+                );
+            }
+            println!(
+                "{}",
+                tr("resource pack host stopped; pack is no longer offered")
+            );
+        }
+        ResourcePackAction::Off => {
+            server.clear_resource_pack()?;
+            println!(
+                "{}",
+                tr("resource pack disabled; players use their own packs")
+            );
+        }
+        ResourcePackAction::Status { json } => {
+            let status = server.resource_pack_status()?;
+            if json {
+                print_json(&serde_json::json!(status))?;
+            } else if let Some(url) = status.url.as_deref() {
+                println!("{}", tf("resource pack: {0}", &[&url]));
+                println!(
+                    "{}",
+                    tf(
+                        "sha1:          {0}",
+                        &[&status.sha1.as_deref().unwrap_or("")]
+                    )
+                );
+                println!(
+                    "{}",
+                    tf(
+                        "required:      {0}",
+                        &[&if status.required { "yes" } else { "no" }]
+                    )
+                );
+            } else {
+                println!("{}", tr("no resource pack configured"));
+            }
         }
     }
     Ok(())

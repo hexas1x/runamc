@@ -11,7 +11,7 @@ Runa запускает ванильный Minecraft и NeoForge без онла
 
 Сейчас работает CLI: ваниль, NeoForge, сборки, моды с Modrinth, локальные выделенные серверы и сеть «Друзья» через ZeroTier. GUI на Qt 6 / QML лежит в `gui/`, но пока сырой. Fabric и Forge ещё не поддерживаются.
 
-Локальный сервер — это обычная папка с миром, модами и конфигами. Runa умеет создать её с нуля (`server new`, vanilla или NeoForge), импортировать уже существующую папку (`server import`) и запускать сервер в терминале или в фоне (`--detach`) с остановкой по PID. В GUI вкладка «Сервера» рядом с «Друзьями» покрывает те же возможности: создание и импорт, установку, запуск и остановку, EULA, живой лог с интерактивной консолью, моды Modrinth и локальные `.jar`, а также подготовку правил сети. Порт берётся из `server.properties`, а Runa следит за логом запущенного сервера: когда Minecraft сообщает реально открытый TCP-порт (`Starting Minecraft server on …` или Open to LAN), `zerotierPort` в конфиге и правила Runa обновляются автоматически (если сеть уже подготовлена). `--net` при старте явно подготавливает сеть и правила, не требуя ручных `runa net prepare` / `runa config set zerotierPort`.
+Локальный сервер — это обычная папка с миром, модами и конфигами. Runa умеет создать её с нуля (`server new`, vanilla или NeoForge), импортировать уже существующую папку (`server import`) и запускать сервер в терминале или в фоне (`--detach`) с остановкой по PID. В GUI вкладка «Сервера» рядом с «Друзьями» покрывает те же возможности: создание и импорт, установку, запуск и остановку, EULA, живой лог с интерактивной консолью, моды Modrinth и локальные `.jar`, сброс миров выбранного сервера и подготовку правил сети. Порт берётся из `server.properties`, а Runa следит за логом запущенного сервера: когда Minecraft сообщает реально открытый TCP-порт (`Starting Minecraft server on …` или Open to LAN), `zerotierPort` в конфиге и правила Runa обновляются автоматически (если сеть уже подготовлена). `--net` при старте явно подготавливает сеть и правила, не требуя ручных `runa net prepare` / `runa config set zerotierPort`.
 
 ZeroTier не входит в Runa: установите `zerotier-one` отдельно. `runa-net-helper` нужен только для игры по сети и ставится по желанию в `/usr/local/libexec/runa/runa-net-helper` (755, без setuid); скрипт сам запросит пароль `sudo`, когда нужна запись в системные папки. Изменения идут через `pkexec` после подтверждения: Runa создаёт отдельную таблицу nftables `inet runa_net`, а если в системе активен firewalld, ufw или iptables/ip6tables — добавляет правило и туда, строго для интерфейса сети ZeroTier (`zt*`) и без дублей. Убрать правила можно через `runa net unprepare` (флаги ZeroTier остаются) или `runa net reset` (с возвратом флагов). Адреса серверов — в `<каталог данных>/servers.json`.
 
@@ -75,6 +75,7 @@ runa instance new "Моя сборка" --version 1.21.4 --loader neoforge
 runa instance list
 runa instance mods "Моя сборка" search jei
 runa instance mods "Моя сборка" add jei
+runa instance mods "Моя сборка" add-folder ~/Downloads/mods
 runa instance launch "Моя сборка"
 
 runa server new modded --version 1.21.1 --loader neoforge
@@ -100,7 +101,7 @@ runa net reset
 
 Конфиг — `~/.config/runa/config.json`, данные — `~/.local/share/runa`. Сборка хранится в `instances/<имя>/` и содержит `mods/`, `saves/`, `config/` и остальные файлы игры.
 
-Серверы, созданные через `server new`, лежат в `servers/<имя>/`; импортированные остаются в своей папке (путь запоминается в `server-registry.json`). Внутри папки сервера Runa хранит только `runa-server.json`; миры, моды, `server.properties` и `eula.txt` — обычные файлы Minecraft. `server start` без `--detach` оставляет консоль сервера в терминале (работают `op`, `gamerule`, `stop`), с `--detach` пишет лог в `logs/runa-server.log` и PID в папку сервера. `--net` требует выбранную сеть ZeroTier и запускает helper через `pkexec`. `runa server net <имя>` готовит правила для порта конкретного сервера из папки, `--remove` убирает их; `runa net unprepare` делает то же глобально, не возвращая флаги ZeroTier.
+Серверы, созданные через `server new`, лежат в `servers/<имя>/`; импортированные остаются в своей папке (путь запоминается в `server-registry.json`). Внутри папки сервера Runa хранит только `runa-server.json`; миры, моды, `server.properties` и `eula.txt` — обычные файлы Minecraft. `server start` без `--detach` оставляет консоль сервера в терминале (работают `op`, `gamerule`, `stop`), с `--detach` пишет лог в `logs/runa-server.log` и PID в папку сервера. `--net` требует выбранную сеть ZeroTier и запускает helper через `pkexec`. `runa server net <имя>` готовит правила для порта конкретного сервера из папки, `--remove` убирает их; `runa net unprepare` делает то же глобально, не возвращая флаги ZeroTier. `runa server wipe <имя> --yes` (и кнопка «Сбросить мир» в GUI) удаляет миры сервера, сохраняя моды, конфиги и файлы — при следующем запуске создастся новая карта.
 
 ### Лицензия
 
@@ -113,7 +114,7 @@ Runa runs vanilla Minecraft and NeoForge offline. Enter a username and it downlo
 
 The CLI currently supports vanilla, NeoForge, per-build folders, Modrinth mods, local dedicated servers and ZeroTier "Friends" networking. The Qt 6 / QML GUI in `gui/` is an early work in progress. Fabric and Forge are not supported yet.
 
-A local server is just a folder with a world, mods and configs. Runa can create one from scratch (`server new`, vanilla or NeoForge), import an existing folder (`server import`) and run it in the terminal or in the background (`--detach`) with PID-based stop. In the GUI, the **Servers** tab next to **Friends** covers the same workflow: create and import, install, start and stop, EULA acceptance, live log with an interactive console, Modrinth and local `.jar` mods, and network rule preparation. The port is read from `server.properties`, and Runa watches the running server log: when Minecraft reports the TCP port it actually opened (`Starting Minecraft server on …` or Open to LAN), the `zerotierPort` setting and Runa's firewall rules are updated automatically (when the network is already prepared). `--net` explicitly prepares the network and rules on start, so there is no need to run `runa net prepare` / `runa config set zerotierPort` by hand.
+A local server is just a folder with a world, mods and configs. Runa can create one from scratch (`server new`, vanilla or NeoForge), import an existing folder (`server import`) and run it in the terminal or in the background (`--detach`) with PID-based stop. In the GUI, the **Servers** tab next to **Friends** covers the same workflow: create and import, install, start and stop, EULA acceptance, live log with an interactive console, Modrinth and local `.jar` mods, per-server world wipe, and network rule preparation. The port is read from `server.properties`, and Runa watches the running server log: when Minecraft reports the TCP port it actually opened (`Starting Minecraft server on …` or Open to LAN), the `zerotierPort` setting and Runa's firewall rules are updated automatically (when the network is already prepared). `--net` explicitly prepares the network and rules on start, so there is no need to run `runa net prepare` / `runa config set zerotierPort` by hand.
 
 ZeroTier is not bundled: install `zerotier-one` separately. `runa-net-helper` is only needed for network play and is optional; it is installed at `/usr/local/libexec/runa/runa-net-helper` (mode 755, no setuid) and the script asks for the sudo password automatically when writing to system paths. Changes run through `pkexec` after confirmation: Runa creates a dedicated `inet runa_net` nftables table and, when firewalld, ufw or iptables/ip6tables is active, adds a rule there too — strictly scoped to the ZeroTier network interface (`zt*`) and without duplicates. Remove the rules with `runa net unprepare` (ZeroTier flags stay as they are) or `runa net reset` (flags are restored). Saved server addresses live in `<data root>/servers.json`.
 
@@ -177,6 +178,7 @@ runa instance new "My Pack" --version 1.21.4 --loader neoforge
 runa instance list
 runa instance mods "My Pack" search jei
 runa instance mods "My Pack" add jei
+runa instance mods "My Pack" add-folder ~/Downloads/mods
 runa instance launch "My Pack"
 
 runa server new modded --version 1.21.1 --loader neoforge
@@ -202,7 +204,7 @@ Pacman-style short syntax is supported as well: `runa -Bn pack -v 1.21.4 -l neof
 
 Config lives in `~/.config/runa/config.json`, data in `~/.local/share/runa`. Each build has its own `instances/<name>/` folder with `mods/`, `saves/`, `config/` and the rest of the game files.
 
-Servers created with `server new` live in `servers/<name>/`; imported servers stay in their original folder (the path is remembered in `server-registry.json`). Runa stores only `runa-server.json` inside a server folder; worlds, mods, `server.properties` and `eula.txt` remain regular Minecraft files. `server start` without `--detach` keeps the server console in the terminal (`op`, `gamerule`, `stop` work); `--detach` writes to `logs/runa-server.log` and stores a PID file. `--net` requires a selected ZeroTier network and runs the helper through `pkexec`. `runa server net <name>` prepares the rules for a folder server's port and `--remove` removes them; `runa net unprepare` does the same globally without restoring ZeroTier flags.
+Servers created with `server new` live in `servers/<name>/`; imported servers stay in their original folder (the path is remembered in `server-registry.json`). Runa stores only `runa-server.json` inside a server folder; worlds, mods, `server.properties` and `eula.txt` remain regular Minecraft files. `server start` without `--detach` keeps the server console in the terminal (`op`, `gamerule`, `stop` work); `--detach` writes to `logs/runa-server.log` and stores a PID file. `--net` requires a selected ZeroTier network and runs the helper through `pkexec`. `runa server net <name>` prepares the rules for a folder server's port and `--remove` removes them; `runa net unprepare` does the same globally without restoring ZeroTier flags. `runa server wipe <name> --yes` (and the **Wipe world** button in the GUI) deletes the server's worlds while keeping mods, configs and server files, so the next start generates a fresh map.
 
 ### License
 

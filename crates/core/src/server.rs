@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -41,6 +43,22 @@ pub const DEFAULT_MEMORY_MB: u32 = 2048;
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const PORT_WATCH_INTERVAL: Duration = Duration::from_millis(200);
 
+/// Human-readable byte count used in wipe summaries.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 const PID_FILE: &str = ".runa-server.pid";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,8 +76,21 @@ pub struct Server {
     pub memory_mb: u32,
     #[serde(default)]
     pub created: u64,
+    /// Set when `server.properties` advertises a pack served by Runa's own
+    /// in-memory `PackHost`; lets startup/CLI detect a stale URL after a crash
+    /// or GUI restart.
+    #[serde(default)]
+    pub resource_pack_host: Option<HostedResourcePack>,
     #[serde(skip)]
     folder: Option<PathBuf>,
+}
+
+/// Marker recorded when Runa itself hosts the advertised resource pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedResourcePack {
+    pub file: String,
+    pub url: String,
 }
 
 /// Options for auto-creating a new server.
@@ -142,6 +173,30 @@ pub struct ServerSnapshot {
     pub running: bool,
     pub pid: Option<u32>,
     pub stale_pid: bool,
+    /// Existing world folders (Overworld, Nether, End and custom `level.dat` maps).
+    pub worlds: Vec<String>,
+}
+
+/// Outcome of wiping a server's worlds (fresh map on the next start).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WipeResult {
+    /// World folder names removed from the server folder.
+    pub removed: Vec<String>,
+    /// Approximate disk space freed by deleting them.
+    pub freed_bytes: u64,
+}
+
+/// Resource pack a server offers to joining clients (`server.properties`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerResourcePack {
+    /// Public download URL (`resource-pack`), empty when no pack is active.
+    pub url: Option<String>,
+    /// SHA1 of the served file (`resource-pack-sha1`).
+    pub sha1: Option<String>,
+    /// `require-resource-pack`: clients must accept the pack.
+    pub required: bool,
 }
 
 /// A running server process driven interactively (stdin commands, log file).
@@ -302,6 +357,175 @@ impl Server {
         Ok(self.folder()?.join("mods"))
     }
 
+    /// `resourcepacks/` folder of this server (local pack library).
+    pub fn resourcepacks_dir(&self) -> Result<PathBuf> {
+        Ok(self.folder()?.join("resourcepacks"))
+    }
+
+    /// Names of world folders that currently exist in this server folder:
+    /// the configured `level-name`, its `_nether`/`_the_end` siblings and any
+    /// other top-level directory containing a `level.dat`.
+    pub fn worlds(&self) -> Result<Vec<String>> {
+        server_world_names(self.folder()?)
+    }
+
+    /// Delete every world folder of this server so the next start generates a
+    /// fresh map. Configs, mods, packs and installed server files stay intact.
+    /// Refuses to run while the server process is alive.
+    pub fn wipe_worlds(&self) -> Result<WipeResult> {
+        if self.status()?.running {
+            bail!(
+                "{}",
+                tf(
+                    "server {0} is running — stop it before wiping worlds",
+                    &[&self.name]
+                )
+            );
+        }
+        let dir = self.folder()?;
+        let mut removed = Vec::new();
+        let mut freed_bytes = 0u64;
+        for name in server_world_names(dir)? {
+            let path = dir.join(&name);
+            let metadata = std::fs::symlink_metadata(&path)
+                .with_context(|| format!("inspect {}", path.display()))?;
+            // Never follow a symlinked world out of the server folder.
+            if !metadata.file_type().is_dir() {
+                continue;
+            }
+            freed_bytes += directory_size(&path);
+            std::fs::remove_dir_all(&path).with_context(|| format!("delete {}", path.display()))?;
+            removed.push(name);
+        }
+        Ok(WipeResult {
+            removed,
+            freed_bytes,
+        })
+    }
+
+    /// Resource pack currently advertised in `server.properties`.
+    pub fn resource_pack_status(&self) -> Result<ServerResourcePack> {
+        let dir = self.folder()?;
+        let url = property_value(dir, "resource-pack").filter(|value| !value.is_empty());
+        let sha1 = property_value(dir, "resource-pack-sha1").filter(|value| !value.is_empty());
+        let required = property_value(dir, "require-resource-pack")
+            .map(|value| value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        Ok(ServerResourcePack {
+            url,
+            sha1,
+            required,
+        })
+    }
+
+    /// Advertise a local pack from `resourcepacks/` using an external URL.
+    pub fn set_resource_pack(
+        &mut self,
+        file: &str,
+        url: &str,
+        require: bool,
+    ) -> Result<ServerResourcePack> {
+        let status = self.write_resource_pack_properties(file, url, require)?;
+        self.resource_pack_host = None;
+        self.save()?;
+        Ok(status)
+    }
+
+    /// Advertise a pack served by Runa's own in-memory pack host.
+    pub fn set_hosted_resource_pack(
+        &mut self,
+        file: &str,
+        url: &str,
+        require: bool,
+    ) -> Result<ServerResourcePack> {
+        let status = self.write_resource_pack_properties(file, url, require)?;
+        self.resource_pack_host = Some(HostedResourcePack {
+            file: file.to_string(),
+            url: url.trim().to_string(),
+        });
+        self.save()?;
+        Ok(status)
+    }
+
+    fn write_resource_pack_properties(
+        &self,
+        file: &str,
+        url: &str,
+        require: bool,
+    ) -> Result<ServerResourcePack> {
+        let folder = self.folder()?;
+        let dir = self.resourcepacks_dir()?;
+        if file.contains('/') || file.contains('\\') || file.contains("..") {
+            bail!("invalid resource pack file name: {file}");
+        }
+        let path = dir.join(file);
+        if !path.is_file() {
+            bail!("resource pack not found in {}: {file}", dir.display());
+        }
+        let url = url.trim();
+        if url.is_empty() || url.chars().any(char::is_whitespace) {
+            bail!("resource pack URL must be a single non-empty value");
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("resource pack URL must start with http:// or https://");
+        }
+        let sha1 = sha1_file(&path)?;
+        write_properties(
+            folder,
+            &[
+                ("resource-pack", Some(url)),
+                ("resource-pack-sha1", Some(sha1.as_str())),
+                (
+                    "require-resource-pack",
+                    Some(if require { "true" } else { "false" }),
+                ),
+            ],
+        )?;
+        self.resource_pack_status()
+    }
+
+    /// Stop advertising a resource pack (players fall back to their own).
+    pub fn clear_resource_pack(&mut self) -> Result<ServerResourcePack> {
+        write_properties(
+            self.folder()?,
+            &[
+                ("resource-pack", None),
+                ("resource-pack-sha1", None),
+                ("require-resource-pack", Some("false")),
+            ],
+        )?;
+        self.resource_pack_host = None;
+        self.save()?;
+        self.resource_pack_status()
+    }
+
+    /// Marker of a pack currently served by Runa's in-process host, if any.
+    pub fn hosted_resource_pack(&self) -> Option<&HostedResourcePack> {
+        self.resource_pack_host.as_ref()
+    }
+
+    /// Disable a Runa-hosted pack when its local HTTP host is no longer
+    /// listening (e.g. after a GUI crash/restart). External URLs and a
+    /// manually replaced URL are never cleared: only Runa's stale marker is
+    /// dropped in that case. Returns the previous pack status when cleared.
+    pub fn reconcile_hosted_resource_pack(&mut self) -> Result<Option<ServerResourcePack>> {
+        let Some(host) = self.resource_pack_host.clone() else {
+            return Ok(None);
+        };
+        let status = self.resource_pack_status()?;
+        if status.url.as_deref() != Some(host.url.as_str()) {
+            self.resource_pack_host = None;
+            self.save()?;
+            return Ok(None);
+        }
+        if resource_pack_url_reachable(&host.url) {
+            return Ok(None);
+        }
+        let previous = status;
+        self.clear_resource_pack()?;
+        Ok(Some(previous))
+    }
+
     /// Log file used by both foreground and detached starts.
     pub fn log_path(&self) -> Result<PathBuf> {
         Ok(self.folder()?.join("logs").join("runa-server.log"))
@@ -439,6 +663,7 @@ impl Server {
             port: options.port,
             memory_mb: options.memory_mb,
             created: now(),
+            resource_pack_host: None,
             folder: Some(folder.clone()),
         };
         server.save()?;
@@ -555,6 +780,7 @@ impl Server {
                 .map(|server| server.created)
                 .filter(|created| *created > 0)
                 .unwrap_or_else(now),
+            resource_pack_host: None,
             folder: Some(folder.clone()),
         };
         std::fs::create_dir_all(folder.join("mods")).ok();
@@ -586,6 +812,74 @@ impl Server {
     }
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+/// Approximate total size of files below `dir` without following symlinks.
+fn directory_size(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return total;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            total = total.saturating_add(directory_size(&path));
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
+}
+
+/// World folders of a server: configured `level-name` (+ nether/end siblings)
+/// and any top-level folder that holds a `level.dat`.
+fn server_world_names(dir: &Path) -> Result<Vec<String>> {
+    let level = property_value(dir, "level-name").unwrap_or_else(|| "world".to_string());
+    let level = level.trim();
+    if level.is_empty() || level == "." || level == ".." || level.contains(['/', '\\', '\0']) {
+        bail!(
+            "{}",
+            tf("invalid level-name in server.properties: {0}", &[&level])
+        );
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut push = |name: String| {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    for candidate in [
+        level.to_string(),
+        format!("{level}_nether"),
+        format!("{level}_the_end"),
+    ] {
+        if is_real_dir(&dir.join(&candidate)) {
+            push(candidate);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if is_real_dir(&path) && path.join("level.dat").is_file() {
+                push(name);
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 fn property_value(dir: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("server.properties")).ok()?;
     for line in text.lines() {
@@ -600,6 +894,104 @@ fn property_value(dir: &Path, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Update `server.properties` in place: replace existing keys, drop keys with a
+/// `None` value and append missing ones. Comments and unknown lines are kept.
+fn write_properties(dir: &Path, updates: &[(&str, Option<&str>)]) -> Result<()> {
+    let path = dir.join("server.properties");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let mut applied = vec![false; updates.len()];
+    let mut out = String::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let Some((key, _)) = trimmed.split_once('=') else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let key = key.trim();
+        let Some(index) = updates.iter().position(|(name, _)| *name == key) else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        if applied[index] {
+            continue;
+        }
+        applied[index] = true;
+        if let Some(value) = updates[index].1 {
+            out.push_str(&format!("{key}={value}\n"));
+        }
+    }
+
+    for (index, (key, value)) in updates.iter().enumerate() {
+        if !applied[index]
+            && let Some(value) = value
+        {
+            out.push_str(&format!("{key}={value}\n"));
+        }
+    }
+
+    std::fs::write(&path, out).with_context(|| format!("write {}", path.display()))
+}
+
+fn sha1_file(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(hex::encode(Sha1::digest(&bytes)))
+}
+
+fn resource_pack_authority(url: &str) -> Option<(String, u16)> {
+    let (rest, default_port) = if let Some(rest) = url.strip_prefix("http://") {
+        (rest, 80u16)
+    } else {
+        (url.strip_prefix("https://")?, 443u16)
+    };
+    let authority = rest.split('/').next()?;
+    let authority = authority.rsplit('@').next()?;
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(value) => value.parse().ok()?,
+            None if after.is_empty() => default_port,
+            None => return None,
+        };
+        return Some((host.to_string(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => Some((host.to_string(), port.parse().ok()?)),
+        Some(_) => None,
+        None => Some((authority.to_string(), default_port)),
+    }
+}
+
+fn resource_pack_url_port(url: &str) -> Option<u16> {
+    resource_pack_authority(url).map(|(_, port)| port)
+}
+
+fn resource_pack_url_reachable(url: &str) -> bool {
+    let Some((host, port)) = resource_pack_authority(url) else {
+        return false;
+    };
+    let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+        return false;
+    };
+    for addr in addrs.take(4) {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 fn server_properties_port(dir: &Path) -> Option<u16> {
@@ -726,6 +1118,7 @@ impl Server {
             running: status.running,
             pid: status.pid,
             stale_pid: status.stale_pid,
+            worlds: server_world_names(&folder)?,
         })
     }
 
@@ -757,6 +1150,7 @@ impl Server {
     ) -> Result<ServerCommand> {
         validate_port(self.port)?;
         validate_memory(self.memory_mb)?;
+        let _ = self.reconcile_hosted_resource_pack()?;
         let version = fetch_version_json(client, &self.version).await?;
         let java = ensure_runtime(client, root, &version, jobs).await?;
         self.ensure_files(client, root, &version, &java).await?;
@@ -1003,8 +1397,35 @@ pub fn prepare_server_network(
         None => server.effective_port()?,
     };
     let port_text = port.to_string();
-    let response =
+    let mut response =
         crate::net::invoke_net_helper(&["prepare", "--network", &network, "--port", &port_text])?;
+    // `prepare` resets the optional pack-host firewall port. If this server
+    // still has a live Runa-hosted pack, reopen its TCP port; if that fails,
+    // disable the pack instead of leaving a required dead URL behind.
+    if let Some(host) = server.hosted_resource_pack() {
+        let status = server.resource_pack_status()?;
+        if status.url.as_deref() == Some(host.url.as_str())
+            && resource_pack_url_reachable(&host.url)
+            && let Some(pack_port) = resource_pack_url_port(&host.url)
+        {
+            let pack_port_text = pack_port.to_string();
+            match crate::net::invoke_net_helper(&["pack-port", "--port", &pack_port_text]) {
+                Ok(_) => {
+                    if let Some(state) = response.state.as_mut() {
+                        state.pack_port = Some(pack_port);
+                    }
+                }
+                Err(error) => {
+                    let mut stale = server.clone();
+                    stale.clear_resource_pack()?;
+                    return Err(anyhow!(tf(
+                        "Resource pack host port could not be reopened: {0}",
+                        &[&format!("{error:#}")]
+                    )));
+                }
+            }
+        }
+    }
     let mut config = Config::load();
     config.zerotier_network = Some(network);
     config.zerotier_port = port;
@@ -1852,6 +2273,176 @@ mod tests {
         let status = server.status().unwrap();
         assert!(!status.running);
         assert!(!status.stale_pid);
+    }
+
+    #[test]
+    fn resource_pack_properties_roundtrip() {
+        let root = temp_root("resourcepack");
+        let options = ServerOptions {
+            version: "1.21.4".into(),
+            ..ServerOptions::default()
+        };
+        let mut server = Server::create(&root, "pack", &options).unwrap();
+        let dir = server.resourcepacks_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pack.zip"), b"zipdata").unwrap();
+
+        let status = server.resource_pack_status().unwrap();
+        assert!(status.url.is_none());
+        assert!(!status.required);
+
+        let status = server
+            .set_resource_pack("pack.zip", "https://example.com/pack.zip", true)
+            .unwrap();
+        assert_eq!(status.url.as_deref(), Some("https://example.com/pack.zip"));
+        assert!(status.required);
+        assert_eq!(status.sha1.as_deref().map(str::len), Some(40));
+        let props_path = server.folder().unwrap().join("server.properties");
+        let props = std::fs::read_to_string(&props_path).unwrap();
+        assert!(props.contains("resource-pack=https://example.com/pack.zip"));
+        assert!(props.contains("require-resource-pack=true"));
+        assert!(props.contains("online-mode=false"));
+
+        assert!(
+            server
+                .set_resource_pack("missing.zip", "https://example.com/x.zip", false)
+                .is_err()
+        );
+        assert!(
+            server
+                .set_resource_pack("pack.zip", "ftp://example.com/x.zip", false)
+                .is_err()
+        );
+
+        let status = server.clear_resource_pack().unwrap();
+        assert!(status.url.is_none());
+        assert!(!status.required);
+        let props = std::fs::read_to_string(&props_path).unwrap();
+        assert!(!props.lines().any(|line| line.starts_with("resource-pack=")));
+        assert!(
+            !props
+                .lines()
+                .any(|line| line.starts_with("resource-pack-sha1="))
+        );
+        assert!(props.contains("require-resource-pack=false"));
+        assert!(props.contains("online-mode=false"));
+    }
+
+    #[test]
+    fn stale_hosted_resource_pack_is_disabled() {
+        use std::net::TcpListener;
+
+        let root = temp_root("hosted-pack");
+        let options = ServerOptions {
+            version: "1.21.4".into(),
+            ..ServerOptions::default()
+        };
+        let mut server = Server::create(&root, "hosted", &options).unwrap();
+        let dir = server.resourcepacks_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pack.zip"), b"zipdata").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/resourcepack.zip");
+        server
+            .set_hosted_resource_pack("pack.zip", &url, true)
+            .unwrap();
+        assert!(server.hosted_resource_pack().is_some());
+        assert!(server.reconcile_hosted_resource_pack().unwrap().is_none());
+
+        drop(listener);
+        let previous = server.reconcile_hosted_resource_pack().unwrap();
+        assert!(previous.is_some());
+        let status = server.resource_pack_status().unwrap();
+        assert!(status.url.is_none());
+        assert!(!status.required);
+        let reloaded = Server::load(&root, "hosted").unwrap();
+        assert!(reloaded.hosted_resource_pack().is_none());
+    }
+
+    #[test]
+    fn external_resource_pack_is_not_disabled() {
+        let root = temp_root("external-pack");
+        let options = ServerOptions {
+            version: "1.21.4".into(),
+            ..ServerOptions::default()
+        };
+        let mut server = Server::create(&root, "external", &options).unwrap();
+        let dir = server.resourcepacks_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pack.zip"), b"zipdata").unwrap();
+        server
+            .set_resource_pack("pack.zip", "https://example.invalid/pack.zip", true)
+            .unwrap();
+        assert!(server.hosted_resource_pack().is_none());
+        assert!(server.reconcile_hosted_resource_pack().unwrap().is_none());
+        let status = server.resource_pack_status().unwrap();
+        assert_eq!(
+            status.url.as_deref(),
+            Some("https://example.invalid/pack.zip")
+        );
+        assert!(status.required);
+    }
+
+    #[test]
+    fn wipe_removes_worlds_and_keeps_server_files() {
+        let root = temp_root("wipe");
+        let options = ServerOptions {
+            version: "1.21.1".into(),
+            accept_eula: true,
+            ..ServerOptions::default()
+        };
+        let server = Server::create(&root, "wipe-me", &options).unwrap();
+        let folder = server.folder().unwrap().to_path_buf();
+        std::fs::create_dir_all(folder.join("world/region")).unwrap();
+        std::fs::write(folder.join("world/level.dat"), b"level").unwrap();
+        std::fs::write(folder.join("world/region/r.0.0.mca"), b"region").unwrap();
+        std::fs::create_dir_all(folder.join("world_nether/DIM-1")).unwrap();
+        std::fs::write(folder.join("world_nether/DIM-1/data"), b"nether").unwrap();
+        std::fs::create_dir_all(folder.join("world_the_end")).unwrap();
+        std::fs::create_dir_all(folder.join("custom")).unwrap();
+        std::fs::write(folder.join("custom/level.dat"), b"custom").unwrap();
+        std::fs::create_dir_all(folder.join("mods")).unwrap();
+        std::fs::write(folder.join("mods/keep.jar"), b"mod").unwrap();
+        std::fs::write(
+            folder.join("server.properties"),
+            "level-name=world\nport=25565\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            server.worlds().unwrap(),
+            vec!["custom", "world", "world_nether", "world_the_end"]
+        );
+        let result = server.wipe_worlds().unwrap();
+        assert_eq!(
+            result.removed,
+            vec!["custom", "world", "world_nether", "world_the_end"]
+        );
+        assert!(result.freed_bytes >= 20);
+        assert!(!folder.join("world").exists());
+        assert!(!folder.join("custom").exists());
+        assert!(folder.join("mods/keep.jar").is_file());
+        assert!(folder.join("server.properties").is_file());
+        assert!(folder.join(META_FILE).is_file());
+        assert!(server.worlds().unwrap().is_empty());
+        Server::remove(&root, "wipe-me", true).unwrap();
+    }
+
+    #[test]
+    fn wipe_rejects_level_name_traversal() {
+        let root = temp_root("wipe-traversal");
+        let options = ServerOptions {
+            version: "1.21.1".into(),
+            ..ServerOptions::default()
+        };
+        let server = Server::create(&root, "bad-level", &options).unwrap();
+        let folder = server.folder().unwrap().to_path_buf();
+        std::fs::write(folder.join("server.properties"), "level-name=../outside\n").unwrap();
+        let error = server.wipe_worlds().unwrap_err().to_string();
+        assert!(error.contains("level-name"), "{error}");
+        std::fs::remove_dir_all(&folder).ok();
     }
 
     #[tokio::test]

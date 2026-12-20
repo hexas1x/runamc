@@ -57,6 +57,11 @@ enum CommandArg {
         #[arg(long)]
         port: String,
     },
+    /// Open or close the extra TCP port used by Runa's resource pack host (0 = close)
+    PackPort {
+        #[arg(long)]
+        port: String,
+    },
     /// Remove Runa's firewall rules (nftables + host firewall) without touching ZeroTier flags
     Unprepare,
     /// Remove Runa's firewall rules and restore only ZeroTier settings Runa changed
@@ -185,6 +190,7 @@ fn dispatch(
         CommandArg::Join { network } => join_impl(&tools, &network),
         CommandArg::Prepare { network, port } => prepare_impl(&tools, state_path, &network, &port),
         CommandArg::UpdatePort { port } => update_port_impl(&tools, state_path, &port),
+        CommandArg::PackPort { port } => pack_port_impl(&tools, state_path, &port),
         CommandArg::Unprepare => unprepare_impl(&tools, state_path),
         CommandArg::Reset => reset_impl(&tools, state_path),
         CommandArg::GrantAccess { uid } => grant_access_impl(uid),
@@ -351,8 +357,27 @@ fn restore_flags_from_state(
 // nftables
 // ---------------------------------------------------------------------------
 
+/// TCP ports Runa opens on its ZeroTier interface.
+fn open_ports(port: u16, pack_port: Option<u16>) -> Vec<u16> {
+    let mut ports = vec![port];
+    if let Some(pack) = pack_port
+        && pack != port
+    {
+        ports.push(pack);
+    }
+    ports
+}
+
+fn state_ports(state: &HelperState) -> Vec<u16> {
+    open_ports(state.port, state.pack_port)
+}
+
 /// Generate an atomic replacement of only `inet runa_net`.
-fn nft_script(iface: &str, port: u16) -> String {
+fn nft_script(iface: &str, port: u16, pack_port: Option<u16>) -> String {
+    let pack_rule = pack_port
+        .filter(|pack| *pack != port)
+        .map(|pack| format!("                 iifname \"{iface}\" tcp dport {pack} accept\n"))
+        .unwrap_or_default();
     format!(
         "add table {table}\n\
          delete table {table}\n\
@@ -362,20 +387,22 @@ fn nft_script(iface: &str, port: u16) -> String {
                  iifname \"{iface}\" ct state established,related accept\n\
                  iifname \"{iface}\" meta l4proto {{ icmp, ipv6-icmp }} accept\n\
                  iifname \"{iface}\" tcp dport {port} accept\n\
+{pack_rule}\
                  iifname \"{iface}\" drop\n\
              }}\n\
          }}\n",
         table = NFT_TABLE,
         iface = iface,
-        port = port
+        port = port,
+        pack_rule = pack_rule
     )
 }
 
-fn manual_instructions(iface: &str, port: u16) -> String {
+fn manual_instructions(iface: &str, port: u16, pack_port: Option<u16>) -> String {
     format!(
         "{}\nsudo nft -f - <<'EOF'\n{}EOF",
         tr("Install the nftables package and apply the rules manually:"),
-        nft_script(iface, port)
+        nft_script(iface, port, pack_port)
     )
 }
 
@@ -836,6 +863,25 @@ fn firewalld_remove(
     Ok(())
 }
 
+/// Remove one port from Runa's firewalld zone without touching the interface.
+fn firewalld_remove_port(cmd: &Path, port: u16) -> std::result::Result<(), Failure> {
+    let (active, _) = firewalld_active(cmd);
+    if !active {
+        return Ok(());
+    }
+    let zones = firewalld_run(cmd, &["--permanent", "--get-zones"])?;
+    if !firewalld_has_zone(&zones, FIREWALLD_ZONE) {
+        return Ok(());
+    }
+    let zone = firewalld_zone_arg();
+    let port_spec = format!("{port}/tcp");
+    if firewalld_query(cmd, &["--permanent", &zone, "--query-port", &port_spec])? {
+        firewalld_run(cmd, &["--permanent", &zone, "--remove-port", &port_spec])?;
+        firewalld_run(cmd, &["--reload"])?;
+    }
+    Ok(())
+}
+
 fn ufw_rule_line(iface: &str, port: u16) -> String {
     format!("allow in on {iface} to any port {port} proto tcp")
 }
@@ -1105,17 +1151,19 @@ fn remove_state_firewalls(tools: &FirewallTools, state: &HelperState) -> Vec<Str
         let Some(kind) = FirewallKind::from_name(name) else {
             continue;
         };
-        if let Err(error) = remove_firewall(
-            kind,
-            tools,
-            &state.interface,
-            state.port,
-            state.firewalld_previous_zone.as_deref(),
-        ) {
-            errors.push(tf(
-                "Failed to remove firewall {0}: {1}",
-                &[&kind.name(), &error.message],
-            ));
+        for port in state_ports(state) {
+            if let Err(error) = remove_firewall(
+                kind,
+                tools,
+                &state.interface,
+                port,
+                state.firewalld_previous_zone.as_deref(),
+            ) {
+                errors.push(tf(
+                    "Failed to remove firewall {0}: {1}",
+                    &[&kind.name(), &error.message],
+                ));
+            }
         }
     }
     errors
@@ -1124,8 +1172,34 @@ fn remove_state_firewalls(tools: &FirewallTools, state: &HelperState) -> Vec<Str
 fn restore_state_firewalls(tools: &FirewallTools, state: &HelperState) {
     for name in &state.firewalls {
         if let Some(kind) = FirewallKind::from_name(name) {
-            let _ = apply_firewall(kind, tools, &state.interface, state.port);
+            for port in state_ports(state) {
+                let _ = apply_firewall(kind, tools, &state.interface, port);
+            }
         }
+    }
+}
+
+fn apply_firewall_ports(
+    kind: FirewallKind,
+    tools: &FirewallTools,
+    iface: &str,
+    ports: &[u16],
+) -> std::result::Result<(), Failure> {
+    for port in ports {
+        apply_firewall(kind, tools, iface, *port)?;
+    }
+    Ok(())
+}
+
+fn remove_firewall_ports(
+    kind: FirewallKind,
+    tools: &FirewallTools,
+    iface: &str,
+    ports: &[u16],
+    previous_zone: Option<&str>,
+) {
+    for port in ports {
+        let _ = remove_firewall(kind, tools, iface, *port, previous_zone);
     }
 }
 
@@ -1133,11 +1207,11 @@ fn rollback_applied_firewalls(
     tools: &FirewallTools,
     applied: &[FirewallKind],
     iface: &str,
-    port: u16,
+    ports: &[u16],
     previous_zone: Option<&str>,
 ) {
     for kind in applied.iter().rev() {
-        let _ = remove_firewall(*kind, tools, iface, port, previous_zone);
+        remove_firewall_ports(*kind, tools, iface, ports, previous_zone);
     }
 }
 
@@ -1322,6 +1396,9 @@ fn prepare_impl(
     let same_network = old_state
         .as_ref()
         .filter(|state| state.applied && state.network.eq_ignore_ascii_case(&network));
+    // Re-preparing resets any pack host port so a stale rule never survives.
+    let pack_port = None;
+    let ports = open_ports(port, pack_port);
 
     // Switching networks: restore flags of the previous network first.
     if let Some(old) = old_state
@@ -1413,14 +1490,14 @@ fn prepare_impl(
         }
     }
 
-    let script = nft_script(&iface, port);
+    let script = nft_script(&iface, port, pack_port);
     let Some(nft) = tools.nft.as_deref() else {
         rollback_new_flags();
         return Err(Failure::code(
             "nft_missing",
             tr("nftables (nft) is not installed — Runa rules were not applied"),
         )
-        .with_manual(manual_instructions(&iface, port)));
+        .with_manual(manual_instructions(&iface, port, pack_port)));
     };
 
     // Remove old host firewall rules for the previous interface/port before
@@ -1433,7 +1510,7 @@ fn prepare_impl(
 
     let restore_old_rules = || {
         if let Some(old) = old_applied {
-            let _ = nft_apply(nft, &nft_script(&old.interface, old.port));
+            let _ = nft_apply(nft, &nft_script(&old.interface, old.port, old.pack_port));
             restore_state_firewalls(&tools.firewalls, old);
         } else {
             let _ = nft_delete_table(nft);
@@ -1447,7 +1524,7 @@ fn prepare_impl(
             "nft_failed",
             tf("Failed to apply nftables rules: {0}", &[&error.message]),
         )
-        .with_manual(manual_instructions(&iface, port)));
+        .with_manual(manual_instructions(&iface, port, pack_port)));
     }
 
     let active = active_firewalls(&tools.firewalls);
@@ -1457,12 +1534,12 @@ fn prepare_impl(
         if *kind == FirewallKind::Firewalld && previous_zone.is_none() {
             previous_zone = detect_previous_firewalld_zone(&tools.firewalls, &iface);
         }
-        if let Err(error) = apply_firewall(*kind, &tools.firewalls, &iface, port) {
+        if let Err(error) = apply_firewall_ports(*kind, &tools.firewalls, &iface, &ports) {
             rollback_applied_firewalls(
                 &tools.firewalls,
                 &applied,
                 &iface,
-                port,
+                &ports,
                 previous_zone.as_deref(),
             );
             restore_old_rules();
@@ -1484,6 +1561,7 @@ fn prepare_impl(
         network: network.clone(),
         interface: iface.clone(),
         port,
+        pack_port,
         applied: true,
         allow_default_before: before_default,
         allow_global_before: before_global,
@@ -1502,7 +1580,7 @@ fn prepare_impl(
             &tools.firewalls,
             &applied,
             &iface,
-            port,
+            &ports,
             previous_zone.as_deref(),
         );
         restore_old_rules();
@@ -1575,39 +1653,45 @@ fn update_port_impl(
         .clone()
         .ok_or_else(|| Failure::code("no_interface", tr("The network has no zt* interface")))?;
 
+    let pack_port = state.pack_port;
     let nft = tools.nft.as_deref().ok_or_else(|| {
         Failure::code("nft_missing", tr("nftables (nft) is not installed"))
-            .with_manual(manual_instructions(&iface, port))
+            .with_manual(manual_instructions(&iface, port, pack_port))
     })?;
     let old_port = state.port;
+    let old_pack = state.pack_port;
     let old_iface = state.interface.clone();
     let old_firewalls = state.firewalls.clone();
     let old_previous_zone = state.firewalld_previous_zone.clone();
+    let ports = open_ports(port, pack_port);
+    let old_ports = open_ports(old_port, old_pack);
 
-    let script = nft_script(&iface, port);
+    let script = nft_script(&iface, port, pack_port);
     if let Err(error) = nft_apply(nft, &script) {
         return Err(Failure::code(
             "nft_failed",
             tf("Failed to update the nftables port: {0}", &[&error.message]),
         )
-        .with_manual(manual_instructions(&iface, port)));
+        .with_manual(manual_instructions(&iface, port, pack_port)));
     }
 
     for name in &old_firewalls {
-        if let Some(kind) = FirewallKind::from_name(name)
-            && let Err(error) = remove_firewall(
-                kind,
-                &tools.firewalls,
-                &old_iface,
-                old_port,
-                old_previous_zone.as_deref(),
-            )
-        {
-            log(&format!(
-                "warning: failed to remove previous {} rule: {}",
-                kind.name(),
-                error.message
-            ));
+        if let Some(kind) = FirewallKind::from_name(name) {
+            for old_port in &old_ports {
+                if let Err(error) = remove_firewall(
+                    kind,
+                    &tools.firewalls,
+                    &old_iface,
+                    *old_port,
+                    old_previous_zone.as_deref(),
+                ) {
+                    log(&format!(
+                        "warning: failed to remove previous {} rule: {}",
+                        kind.name(),
+                        error.message
+                    ));
+                }
+            }
         }
     }
 
@@ -1619,21 +1703,21 @@ fn update_port_impl(
     let restore_old_firewalls = || {
         for name in &old_firewalls {
             if let Some(kind) = FirewallKind::from_name(name) {
-                let _ = apply_firewall(kind, &tools.firewalls, &old_iface, old_port);
+                let _ = apply_firewall_ports(kind, &tools.firewalls, &old_iface, &old_ports);
             }
         }
     };
     let mut applied: Vec<FirewallKind> = Vec::new();
     for kind in &active {
-        if let Err(error) = apply_firewall(*kind, &tools.firewalls, &iface, port) {
+        if let Err(error) = apply_firewall_ports(*kind, &tools.firewalls, &iface, &ports) {
             rollback_applied_firewalls(
                 &tools.firewalls,
                 &applied,
                 &iface,
-                port,
+                &ports,
                 previous_zone.as_deref(),
             );
-            let _ = nft_apply(nft, &nft_script(&old_iface, old_port));
+            let _ = nft_apply(nft, &nft_script(&old_iface, old_port, old_pack));
             restore_old_firewalls();
             return Err(Failure::code(
                 "firewall_failed",
@@ -1661,10 +1745,10 @@ fn update_port_impl(
             &tools.firewalls,
             &applied,
             &state.interface,
-            port,
+            &ports,
             state.firewalld_previous_zone.as_deref(),
         );
-        let _ = nft_apply(nft, &nft_script(&old_iface, old_port));
+        let _ = nft_apply(nft, &nft_script(&old_iface, old_port, old_pack));
         restore_old_firewalls();
         return Err(Failure::new(tf(
             "Failed to save helper state: {0}",
@@ -1699,22 +1783,160 @@ fn update_port_impl(
 
 /// Remove host firewall rules and the `inet runa_net` table. Returns a list of
 /// errors instead of aborting so every layer is attempted.
+fn remove_pack_firewall_port(
+    kind: FirewallKind,
+    tools: &Tools,
+    iface: &str,
+    port: u16,
+) -> std::result::Result<(), Failure> {
+    match kind {
+        FirewallKind::Firewalld => match tools.firewalls.firewalld.as_deref() {
+            Some(cmd) => firewalld_remove_port(cmd, port),
+            None => Ok(()),
+        },
+        _ => remove_firewall(kind, &tools.firewalls, iface, port, None),
+    }
+}
+
+fn pack_port_response(state: &HelperState, new_port: Option<u16>) -> HelperResponse {
+    let message = match new_port {
+        Some(port) => tf(
+            "Resource pack host TCP port {0} is open on {1}",
+            &[&port, &state.interface],
+        ),
+        None => tr("Resource pack host port closed").to_string(),
+    };
+    HelperResponse {
+        ok: true,
+        helper_version: Some(HELPER_VERSION.to_string()),
+        action: Some("pack-port".to_string()),
+        message: Some(message),
+        state: Some(state.clone()),
+        ..Default::default()
+    }
+}
+
+/// Open (or close with `0`) the extra TCP port of Runa's resource pack host
+/// without touching the Minecraft port, interface or ZeroTier flags.
+fn pack_port_impl(
+    tools: &Tools,
+    state_path: &Path,
+    port_raw: &str,
+) -> std::result::Result<HelperResponse, Failure> {
+    let new_port = match port_raw.trim() {
+        "0" | "" => None,
+        value => Some(
+            parse_port(value)
+                .map_err(|error| Failure::code("invalid_port", format!("{error:#}")))?,
+        ),
+    };
+    let mut state = load_state_checked(state_path)?
+        .filter(|state| state.applied)
+        .ok_or_else(|| {
+            Failure::code(
+                "not_prepared",
+                tr("The network is not prepared yet — run prepare first"),
+            )
+        })?;
+    let old_port = state.pack_port;
+    if old_port == new_port {
+        return Ok(pack_port_response(&state, new_port));
+    }
+    let iface = state.interface.clone();
+    let nft = tools
+        .nft
+        .as_deref()
+        .ok_or_else(|| Failure::code("nft_missing", tr("nftables (nft) is not installed")))?;
+    let old_script = nft_script(&iface, state.port, old_port);
+    let new_script = nft_script(&iface, state.port, new_port);
+    nft_apply(nft, &new_script).map_err(|error| {
+        Failure::code(
+            "nft_failed",
+            tf("Failed to update nftables: {0}", &[&error.message]),
+        )
+    })?;
+
+    let rollback_firewalls =
+        |changed: &[FirewallKind], iface: &str, old: Option<u16>, new: Option<u16>| {
+            for kind in changed.iter().rev() {
+                if let Some(port) = new {
+                    let _ = remove_pack_firewall_port(*kind, tools, iface, port);
+                }
+                if let Some(port) = old {
+                    let _ = apply_firewall(*kind, &tools.firewalls, iface, port);
+                }
+            }
+        };
+    let mut changed: Vec<FirewallKind> = Vec::new();
+    for name in state.firewalls.clone() {
+        let Some(kind) = FirewallKind::from_name(&name) else {
+            continue;
+        };
+        if let Some(port) = old_port
+            && let Err(error) = remove_pack_firewall_port(kind, tools, &iface, port)
+        {
+            log(&format!(
+                "warning: failed to remove pack host {} rule: {}",
+                kind.name(),
+                error.message
+            ));
+        }
+        if let Some(port) = new_port
+            && let Err(error) = apply_firewall(kind, &tools.firewalls, &iface, port)
+        {
+            let _ = remove_pack_firewall_port(kind, tools, &iface, port);
+            if let Some(old) = old_port {
+                let _ = apply_firewall(kind, &tools.firewalls, &iface, old);
+            }
+            rollback_firewalls(&changed, &iface, old_port, new_port);
+            let _ = nft_apply(nft, &old_script);
+            return Err(Failure::code(
+                "firewall_failed",
+                tf(
+                    "Failed to configure firewall {0}: {1}",
+                    &[&kind.name(), &error.message],
+                ),
+            )
+            .with_manual(firewall_manual(kind, &iface, port)));
+        }
+        changed.push(kind);
+    }
+
+    state.pack_port = new_port;
+    state.updated_at = unix_now();
+    if let Err(error) = save_state(state_path, &state) {
+        rollback_firewalls(&changed, &iface, old_port, new_port);
+        let _ = nft_apply(nft, &old_script);
+        return Err(Failure::new(tf(
+            "Failed to save helper state: {0}",
+            &[&format!("{error:#}")],
+        )));
+    }
+    log(&match new_port {
+        Some(port) => format!("pack host TCP port {port} opened on {iface}"),
+        None => format!("pack host port closed on {iface}"),
+    });
+    Ok(pack_port_response(&state, new_port))
+}
+
 fn cleanup_rules(tools: &Tools, state: Option<&HelperState>) -> Vec<String> {
     let mut errors = Vec::new();
 
-    let (iface, port) = if let Some(state) = state {
-        (Some(state.interface.clone()), Some(state.port))
+    let (iface, ports) = if let Some(state) = state {
+        (Some(state.interface.clone()), state_ports(state))
     } else {
         match tools.nft.as_deref().map(nft_table_check) {
             Some(TableCheck::Present(text)) => (
                 parse_nft_table_interface(&text),
-                parse_nft_table_port(&text),
+                parse_nft_table_port(&text).into_iter().collect::<Vec<_>>(),
             ),
-            _ => (None, None),
+            _ => (None, Vec::new()),
         }
     };
 
-    if let (Some(iface), Some(port)) = (iface.as_deref(), port) {
+    if let Some(iface) = iface.as_deref()
+        && !ports.is_empty()
+    {
         let mut names: Vec<String> = state
             .map(|state| state.firewalls.clone())
             .unwrap_or_default();
@@ -1729,12 +1951,15 @@ fn cleanup_rules(tools: &Tools, state: Option<&HelperState>) -> Vec<String> {
             let Some(kind) = FirewallKind::from_name(&name) else {
                 continue;
             };
-            if let Err(error) = remove_firewall(kind, &tools.firewalls, iface, port, previous_zone)
-            {
-                errors.push(tf(
-                    "Failed to remove firewall {0}: {1}",
-                    &[&kind.name(), &error.message],
-                ));
+            for port in &ports {
+                if let Err(error) =
+                    remove_firewall(kind, &tools.firewalls, iface, *port, previous_zone)
+                {
+                    errors.push(tf(
+                        "Failed to remove firewall {0}: {1}",
+                        &[&kind.name(), &error.message],
+                    ));
+                }
             }
         }
     }
@@ -2165,7 +2390,7 @@ exit 0
 
     #[test]
     fn nft_script_only_touches_runa_table() {
-        let script = nft_script("ztabc12345", 25565);
+        let script = nft_script("ztabc12345", 25565, None);
         assert!(script.contains("table inet runa_net"));
         assert!(script.contains("delete table inet runa_net"));
         assert!(script.contains("iifname \"ztabc12345\" tcp dport 25565 accept"));
@@ -2265,6 +2490,18 @@ exit 0
         let script = std::fs::read_to_string(dir.join("nft-script")).unwrap();
         assert!(script.contains("tcp dport 30000"));
         assert!(!script.contains("tcp dport 25565"));
+
+        let pack = pack_port_impl(&tools, &state_path, "30001").unwrap();
+        assert_eq!(pack.state.unwrap().pack_port, Some(30001));
+        let script = std::fs::read_to_string(dir.join("nft-script")).unwrap();
+        assert!(script.contains("tcp dport 30000"));
+        assert!(script.contains("tcp dport 30001"));
+
+        let closed = pack_port_impl(&tools, &state_path, "0").unwrap();
+        assert_eq!(closed.state.unwrap().pack_port, None);
+        let script = std::fs::read_to_string(dir.join("nft-script")).unwrap();
+        assert!(script.contains("tcp dport 30000"));
+        assert!(!script.contains("tcp dport 30001"));
 
         let reset = reset_impl(&tools, &state_path).unwrap();
         assert!(reset.ok);

@@ -79,9 +79,9 @@ runa/
 │   │   │                   # диалоги создания/удаления, журнал, toast
 │   │   ├── HomePage.qml    # лобби: герой-карточка сборки, статистика, недавние
 │   │   ├── LibraryPage.qml # сетка сборок, поиск, тулбар выбранной сборки
-│   │   ├── ModsPage.qml    # Modrinth: поиск/установка/удаление (см. §15)
+│   │   ├── ModsPage.qml    # «Контент»: единый браузер Modrinth — моды/ресурспаки/шейдеры (см. §15)
 │   │   ├── FriendsPage.qml # ZeroTier-вкладка (2048 строк логики + новый UI)
-│   │   ├── ServersPage.qml # локальные серверы: список, консоль, моды, сеть, диалоги
+│   │   ├── ServersPage.qml # локальные серверы: список, консоль, моды, ресурспаки, сеть, диалоги
 │   │   ├── SettingsPage.qml# профиль, память, потоки, окно, загрузки, акцент,
 │   │   │                   # переключатель анимации запуска
 │   │   ├── RButton/RIconButton/RTextField/RSwitch/RSlider/RCard/RBadge,
@@ -112,8 +112,10 @@ src/
 │   └── library.rs  [x] maven-координаты, natives, classifiers
 ├── config.rs       [x] общий конфиг CLI+GUI в $XDG_CONFIG_HOME/runa/config.json
 ├── instance.rs     [x] сборки: CRUD, папка сборки, план ваниль/NeoForge
-├── server.rs       [x] локальные серверы: CRUD/импорт, prepare, foreground/--detach/managed-сеанс, stop/status, порт, сеть
-├── mods.rs         [x] Modrinth: поиск, установка по slug, список/удаление
+├── server.rs       [x] локальные серверы: CRUD/импорт, prepare, foreground/--detach/managed-сеанс, stop/status, порт, сеть, resource-pack в server.properties
+├── content.rs      [x] Modrinth: моды/ресурспаки/шейдеры (поиск, установка по slug, список/удаление, локальные файлы)
+├── packhost.rs     [x] мини-HTTP-раздатчик одного ресурспака (ZeroTier/LAN URL)
+├── mods.rs         [x] обёртка над content.rs для модов (совместимость GUI/CLI)
 ├── net.rs          [x] ZeroTier: статус, сети, IP, PRIVATE/PUBLIC, маршруты,
 │                           helper-отчёт (nft+firewalls), servers.json, Open to LAN порт (M6)
 ├── download.rs     [x] DownloadTask + SHA1/докачка/параллельность
@@ -158,19 +160,34 @@ zerotierAutoPrepare`. CLI: `runa config [--json]`,
 имя для ZeroTier-подключений), `server-registry.json` (реестр локальных
 серверов Runa: имя → путь).
 
-**Сборки (Prism-style):** `runa instance list|new|info|remove|launch|mods`,
+**Сборки (Prism-style):** `runa instance list|new|info|remove|launch|mods|resourcepacks|shaders`,
 `runa instance new <name> --version <mc> [--loader vanilla|neoforge]
 [--loader-version V]`, `runa instance mods <name> list|search <q>|add <slug>|
-add-file <path>|remove <file>|dir`,
+add-file <path>|add-folder <dir>|remove <file>|dir`,
+`runa instance resourcepacks <name> ...` (алиасы `rp`, `resource-packs`),
+`runa instance shaders <name> ...` (алиас `shaderpacks`),
 `runa instance launch <name> [--user] [--no-assets] [--dry-run]`.
 Папка сборки `instances/<name>/` — это и есть game dir: `mods/`, `saves/`,
-`config/`, `shaderpacks/` и т.д. Метаданные — `runa-instance.json` (name,
-version, loader, loaderVersion). Миры/моды удаляются вместе со сборкой.
-Моды качаются с Modrinth API v2 (`api.modrinth.com`) с проверкой SHA1.
-GUI интегрируется через `runa_core::launcher::Launcher` / `instance` /
-`mods` (линковка библиотеки, не CLI-запросы).
+`config/`, `resourcepacks/`, `shaderpacks/` и т.д. Метаданные —
+`runa-instance.json` (name, version, loader, loaderVersion). Миры/контент
+удаляются вместе со сборкой. Моды (`.jar`), ресурспаки и шейдеры (`.zip`)
+качаются с Modrinth API v2 (`api.modrinth.com`) с проверкой SHA1; моды требуют
+лоадер (neoforge + `categories:neoforge`), шейдеры требуют лоадер и идут с
+`iris`, ресурспаки не зависят от лоадера. CLI и GUI работают через
+`runa_core::content` (старые `mods::*` оставлены обёртками): GUI-страница
+«Контент» (`ModsPage.qml`, общие свойства `contentKind`/`contentJson`/
+`contentResultsJson`/`contentSearching`) переключает вкладки «Моды»,
+«Ресурспаки», «Шейдеры» и поддерживает поиск/мультивыбор/установку,
+локальные `.jar`/`.zip`, удаление и открытие папки. `add-file` копирует один
+файл, `add-folder` — все файлы нужного типа из указанной папки в
+`mods/`/`resourcepacks/`/`shaderpacks/` сборки: дубли определяются по SHA1
+(совпадение с любым уже лежащим файлом → пропуск), при занятом имени с другим
+содержимым файл получает `имя (2).jar` вместо перезаписи, неподходящие
+расширения игнорируются. Реализация — `content::install_folder` →
+`FolderImport { copied, duplicates, renamed, ignored }`; CLI печатает
+сводку (`added N mods from ...`, `skipped ... duplicates`, `renamed ...`).
 
-**Локальные серверы (ядро + CLI, GUI позже):** `runa server list|new|import|info|remove|start|stop|status|mods`.
+**Локальные серверы (ядро + CLI + GUI):** `runa server list|new|import|info|remove|wipe|start|stop|status|mods|resourcepacks`.
 - Автосоздание: `runa server new <name> --version <mc> [--loader vanilla|neoforge]
   [--loader-version V] [--port 25565] [--memory 2048] [--no-install]`
   → `<data root>/servers/<name>/` с `server.properties`, `eula.txt` (только после
@@ -180,6 +197,10 @@ GUI интегрируется через `runa_core::launcher::Launcher` / `ins
   из `server.properties`, NeoForge по `libraries/net/neoforged/neoforge/<v>/unix_args.txt`,
   пишет `runa-server.json` в папку и регистрирует путь в `<data root>/server-registry.json`;
   файлы существующего сервера не перезаписываются (кроме метаданных).
+- Вайп миров: `runa server wipe <name> --yes [--json]` → `Server::wipe_worlds()` удаляет
+  папки миров (`level-name` из `server.properties`, `<level>_nether`, `<level>_the_end`
+  и любые верхнеуровневые папки с `level.dat`), сохраняя моды/конфиги/файлы сервера;
+  запущенный сервер не трогает. `Server::worlds()` отдаёт список в `ServerSnapshot.worlds`.
 - Запуск: `runa server start <name> [--memory N] [--detach] [--net]`
   (foreground: stdin/stdout/stderr в терминал + `<server>/logs/runa-server.log`;
   `--detach`: PID в `<server>/.runa-server.pid`, лог в файл; `--net` обновляет
@@ -189,9 +210,23 @@ GUI интегрируется через `runa_core::launcher::Launcher` / `ins
   NeoForge — installer `--installServer`, запуск через
   `@libraries/net/neoforged/neoforge/<v>/unix_args.txt nogui`, Java из runtime
   по `javaVersion`.
-- Моды сервера: `runa server mods <name> list|search <q>|add <slug>|add-file <path>|remove <file>|dir`
+- Моды сервера: `runa server mods <name> list|search <q>|add <slug>|add-file <path>|add-folder <dir>|remove <file>|dir`
   (Modrinth; vanilla → понятная ошибка, нужен лоадер).
-- GUI-поддержка серверов — следующим этапом; сейчас ядро + CLI.
+- Ресурспаки сервера (своя система): `runa server resourcepacks <name> list|search <q>|
+  add <slug>|add-file <path>|add-folder <dir>|remove <file>|dir` — локальная библиотека в
+  `<server>/resourcepacks/` (Modrinth `.zip` или ручной файл, без требования
+  лоадера); `use <file> --url <http(s)> [--require]` считает SHA1 и пишет
+  `resource-pack`, `resource-pack-sha1`, `require-resource-pack` в
+  `server.properties`; `off` снимает; `status [--json]` показывает текущий пак;
+  `serve <file> [--port N] [--host IP] [--require]` поднимает встроенный
+  HTTP-раздатчик (`runa_core::packhost`) на ZeroTier/LAN-адресе, пишет URL в
+  `server.properties`, а по Ctrl+C снимает пак и останавливает сервер.
+  Ядро: `Server::resourcepacks_dir/resource_pack_status/set_resource_pack/clear_resource_pack`.
+- GUI серверов: вкладка «Сервера» (`ServersPage.qml`) + backend-свойства
+  `serverResourcePacksJson`, `serverResourcePackResultsJson`,
+  `serverResourcePacksBusy`, `serverResourcePackUrl/Sha1/Required`;
+  диалог «Ресурспаки сервера» и диалог предложения пака с публичным URL.
+  Подробности — §16.
 
 ## 4. Установка и запуск (ваниль)
 
@@ -324,6 +359,7 @@ runa net unprepare
 runa server stop modded
 runa server import old ~/mc-server-1.20.1 --version 1.20.1
 runa server mods modded add jei
+runa server wipe modded --yes
 # порт из лога сервера обновляет config.zerotierPort и nft-правило сам;
 # в detached-режиме watcher пишет server/logs/runa-port-watch.log
 # отладочный скриншот страницы (offscreen, сам сохраняет PNG и выходит):
@@ -331,11 +367,12 @@ QT_QPA_PLATFORM=offscreen RUNA_PAGE=settings RUNA_SCROLL=560 \
   RUNA_SCREENSHOT=/tmp/runa-settings.png ./dist/runa-gui
 ```
 
-`RUNA_PAGE`: `home|library|mods|mods-installed|friends|servers|server-create|server-import|server-remove|server-mods|server-net|server-start|settings|create|log|remove|toast|splash`; `RUNA_SCROLL` —
+`RUNA_PAGE`: `home|library|content|mods|mods-installed|resourcepacks|resourcepacks-installed|shaders|shaders-installed|friends|servers|server-create|server-import|server-remove|server-wipe|server-mods|server-net|server-start|server-resourcepacks|server-resourcepack-offer|settings|create|log|remove|toast|splash`; `RUNA_SCROLL` —
 стартовый `contentY` (страницы на Flickable), `RUNA_SCREENSHOT` — путь PNG,
 `RUNA_SCREENSHOT_AT` — задержка снимка в мс (по умолчанию 1400).
 `RUNA_PAGE=create` открывает диалог создания сборки, `server-*` — вкладку
-«Сервера» с соответствующим диалогом. При ошибках QML запускать с
+«Сервера» с соответствующим диалогом; `mods*`/`resourcepacks*`/`shaders*`
+открывают страницу «Контент» на нужной вкладке и вкладке Search/Installed. При ошибках QML запускать с
 `QT_FORCE_STDERR_LOGGING=1` (без него предупреждения движка могут не попасть в
 stderr).
 
@@ -408,6 +445,9 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   - [x] GUI: создание/выбор/удаление сборок, диалог модов как в Prism
         (поиск, список выбранных, подтверждение, пакетная установка,
         удаление, открыть папку `mods/`), общие настройки, живой лог
+  - [x] GUI «Контент»: единый браузер Modrinth для модов, ресурспаков и
+        шейдеров сборки (вкладки, поиск, мультивыбор, установка, локальные
+        `.jar`/`.zip`, удаление, папка, ограничения vanilla/лоадера)
   - [ ] Fabric/Forge, импорт `.minecraft`, portable-режим
 - [x] **M5 / M6 — «Друзья» / ZeroTier (MVP Linux)**:
   - [x] `runa-core::net`: проверка ZeroTier, сетей, PRIVATE/PUBLIC, IP, маршрутов
@@ -418,9 +458,9 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   - [x] CLI `runa net status|join|prepare|update-port|reset`
   - [ ] позже: Central API, Windows/macOS, D-Bus polkit-action
 - [x] **M7 — ремейк GUI**: безрамочное окно/титлбар/сайдбар, токены `Theme`,
-      компонентный кит, страницы `HomePage`/`LibraryPage`/`ModsPage`/
-      `FriendsPage`/`SettingsPage`, i18n, `RSplash.qml`; стандарты для любых
-      будущих изменений GUI — §15.
+      компонентный кит, страницы `HomePage`/`LibraryPage`/`ModsPage`
+      («Контент»)/`FriendsPage`/`ServersPage`/`SettingsPage`, i18n,
+      `RSplash.qml`; стандарты для любых будущих изменений GUI — §15.
 - [x] **Локальные серверы (ядро + CLI + GUI)**: `runa-core::server` +
       `runa server list|new|import|info|remove|start|stop|status|mods`;
       автосоздание `<data>/servers/<name>/` и импорт существующей папки
@@ -429,7 +469,8 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
       `server.properties` и обновление nft-правила (`--net`). GUI-вкладка
       «Сервера»: список, создание/импорт/удаление, запуск/остановка,
       установка, EULA, живой лог и интерактивная консоль, моды Modrinth и
-      локальные `.jar`, диалог сети/фаервола.
+      локальные `.jar`, ресурспаки сервера (Modrinth/локальный `.zip`,
+      активный пак с URL/SHA1/require), диалог сети/фаервола.
 
 ## 11. Ловушки
 
@@ -531,7 +572,13 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   `y`/`да` пишет `eula.txt` с `eula=true`, иначе сервер всё равно создаётся без EULA; `server import`
   не перезаписывает `server.properties`, `eula.txt`, миры и моды, но пишет
   `runa-server.json` в папку. `server remove` без `--files` удаляет только
-  метаданные Runa и регистрацию, с `--files` — всю папку.
+  метаданные Runa и регистрацию, с `--files` — всю папку. `server wipe` /
+  `Server::wipe_worlds()` (GUI-кнопка «Сбросить мир» и диалог подтверждения в
+  `ServersPage.qml`, worker `wipe_server`, `Backend::wipeServer`) удаляет только
+  миры (папки `level-name`, `_nether`, `_the_end` и папки с `level.dat`),
+  сохраняя `mods/`, `server.properties`, `eula.txt`, `runa-server.json`; при
+  запущенном сервере операция отклоняется. `worlds` в `ServerSnapshot`/JSON
+  показывает существующие миры; `RUNA_PAGE=server-wipe` открывает диалог.
 - Серверы: `start` foreground наследует stdin (консоль Minecraft), `--detach`
   пишет `logs/runa-server.log` и `.runa-server.pid`; `stop` посылает SIGTERM,
   после `DEFAULT_STOP_TIMEOUT` — SIGKILL; stale PID чистится при следующем
@@ -554,6 +601,13 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   `@libraries/net/neoforged/neoforge/<v>/unix_args.txt`, `-Xmx` ставится после
   `@user_jvm_args.txt`, чтобы переопределять пользовательскую память.
   Сетевые тесты установки помечены `#[ignore]`.
+- Серверы/ресурспаки: `packhost` живёт в памяти GUI, поэтому при аварии/
+  перезапуске остаётся stale `resource-pack`; маркер `resourcePackHost` в
+  `runa-server.json` + `reconcile_hosted_resource_pack()` (TCP-проба URL)
+  автоотключает такой пак при старте GUI/сервера, не трогая внешние URL.
+  `prepare` сбрасывает `pack_port` — `prepare_server_network` обязан заново
+  открыть порт активного раздатчика или снять пак. Запущенный Minecraft
+  читает `resource-pack` только при старте, GUI предупреждает о перезапуске.
 
 ## 12. Окружение
 
@@ -653,6 +707,9 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - `prepare --network <id> --port <port>` — проверить PRIVATE/OK/IP, выключить
   `allowDefault` и `allowGlobal`, применить правила фаервола.
 - `update-port --port <port>` — обновить порт Minecraft без пересоздания сети.
+- `pack-port --port <port>` — открыть/закрыть (`0`) дополнительный TCP-порт
+  раздатчика ресурспаков в nftables (`HelperState.pack_port`) и host-фаерволе
+  без изменения порта Minecraft, интерфейса и флагов ZeroTier.
 - `reset` — удалить таблицу Runa, правила host-фаервола (firewalld/ufw/iptables)
   и вернуть настройки ZeroTier, которые меняла Runa.
 - `unprepare` — удалить только правила фаервола (nftables + host-фаервол), не трогая
@@ -875,13 +932,17 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   `RSlider`, `RCard`, `RBadge`, `RProgressBar`, `RSpinner`, `RSelect`,
   `RSegmented`, `RDialog`, `RToast`, `RNavItem`, `RBuildCard`, `RAmbient`,
   `RIcon` (векторные `Shape`+`PathSvg` 24×24, без SVG-файлов), `RSplash.qml`.
-  Страницы: `Main`, `HomePage`, `LibraryPage`, `ModsPage`, `FriendsPage`,
-  `ServersPage`, `SettingsPage`.
+  Страницы: `Main`, `HomePage`, `LibraryPage`, `ModsPage` (единый «Контент»
+  для модов/ресурспаков/шейдеров), `FriendsPage`, `ServersPage` (включая
+  диалоги ресурспаков сервера), `SettingsPage`.
+- `QtQuick.Dialogs` (`FileDialog`) используется в `ModsPage.qml` и
+  `ServersPage.qml`; модуль `QtQuick/Dialogs` входит в `QML_MODULES`
+  (`scripts/gui-deps.sh`).
 - Строки UI — через `qsTr()` + `gui/i18n/runa_ru.ts` (`.qm` собирается
   `lrelease6` в `build.rs`); смена языка — `Backend.applyLanguage` +
   `QQmlEngine::retranslate()`.
 - Любая правка GUI проверяется скриншотами: `QT_QPA_PLATFORM=offscreen`,
-  `RUNA_PAGE` (`home|library|mods|mods-installed|friends|servers|server-create|server-import|server-remove|server-mods|server-net|server-start|settings|create|log|remove|toast|splash`),
+  `RUNA_PAGE` (`home|library|content|mods|mods-installed|resourcepacks|resourcepacks-installed|shaders|shaders-installed|friends|servers|server-create|server-import|server-remove|server-wipe|server-mods|server-net|server-start|server-resourcepacks|server-resourcepack-offer|settings|create|log|remove|toast|splash`),
   `RUNA_SCROLL`, `RUNA_SCREENSHOT`, `RUNA_SCREENSHOT_AT`, `RUNA_FRAME=qt|gtk`,
   `RUNA_NO_SPLASH`. Новые экраны/состояния добавлять в `RUNA_PAGE`, чтобы их
   можно было так проверить; при ошибках QML — `QT_FORCE_STDERR_LOGGING=1`.
@@ -889,6 +950,19 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   `strokeJoinStyle`); без `strokeColor`/`strokeWidth` рисует белую обводку;
   `RadialGradient` в `ShapePath.fillGradient` требует и `centerX/Y`, и
   `focalX/Y`; `grabToImage` у `ApplicationWindow` падает — снимать `stage`.
+- `VersionInfo` (`runa-core::launcher`) в JSON отдаётся с camelCase-полями
+  `id`, `kind`, `releaseTime` (тип версии — именно `kind`: `release`,
+  `snapshot`, `old_alpha`, `old_beta`; полей `type`/`release` нет). QML-фильтр
+  списка версий должен проверять `kind === "release"`, иначе `versionChoices`
+  пуст и селект навсегда показывает «Loading version list…». При позднем
+  приходе `versionChoices` селектам нужно выставлять `currentIndex = 0`
+  (`onVersionChoicesChanged`), иначе `RSelect` остаётся с `currentIndex: -1`
+  и тоже рисует placeholder.
+- `RSegmented` сам не меняет `currentIndex`: он только шлёт `activated(index)`.
+  Каждый потребитель обязан подключить `onActivated: function (index) {
+  currentIndex = index; }` (или обновить свою модель, если `currentIndex`
+  привязан к бэкенду), иначе сегменты «не нажимаются» — клик есть, а подсветка
+  и выбор стоят на месте.
 
 ## 16. Локальные серверы
 
@@ -926,8 +1000,8 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
   `DEFAULT_STOP_TIMEOUT`; stale PID чистится при старте/status. `remove` без
   `--files` удаляет только метаданные и регистрацию, с `--files` — всю папку.
 - **Моды:** `runa server mods <name> list|search <q> [-l N]|add <slug>|
-  add-file <path>|remove <file>|dir`. `add` — Modrinth API v2 под версию MC и
-  лоадер сервера (`neoforge`) с проверкой SHA1; `add-file` копирует локальный
+  add-file <path>|add-folder <dir>|remove <file>|dir`. `add` — Modrinth API v2 под версию MC и
+  лоадер сервера (`neoforge`) с проверкой SHA1; `add-file`/`add-folder` копируют локальный
   `.jar` в `mods/`; `remove` удаляет по имени файла. Vanilla → понятная ошибка
   (нужен лоадер); поддерживаются только vanilla и NeoForge (Fabric/Forge нет).
   После изменения модов запущенный сервер нужно перезапустить.
@@ -945,19 +1019,50 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - **Фаервол/сеть:** правила helper описаны в §14 — nftables `inet runa_net` +
   firewalld/ufw/iptables, только интерфейс `zt*`, без дублей; `unprepare` не
   возвращает флаги ZeroTier, `reset` возвращает.
+- **Раздача с ПК:** `runa-core::packhost::PackHost` — минимальный HTTP/1.1
+  сервер только для одного файла по `/resourcepack.zip` (GET/HEAD,
+  `Content-Length`, без листинга и произвольных путей). Хост URL выбирается
+  так: ZeroTier-IPv4 выбранной/первой готовой сети → LAN-IPv4 через UDP-route
+  → `127.0.0.1` (с предупреждением). Порт 0 = свободный. GUI: в диалоге
+  «Предложить ресурспак» режим «Раздавать с этого ПК» (по умолчанию) запускает
+  раздачу, показывает URL, копирование и остановку; `stop`/«Выключить»/смена
+  пака снимают `resource-pack` и гасят сервер. Backend-свойства:
+  `serverResourcePackHostUrl/File/Server/Busy`, invokables
+  `startServerResourcePackHost(name, file, require)` и
+  `stopServerResourcePackHost()`. Если helper-state `applied`, старт/стоп
+  раздатчика через `pkexec` вызывает helper `pack-port` для фактического порта
+  (и `0` при остановке), чтобы nftables-правило пропускало HTTP только пока
+  пак раздаётся; `serve` в CLI делает то же. При закрытии окна `onClosing`
+  вызывает `shutdownPackHost()`, который сразу снимает `resource-pack` с
+  мёртвого URL; `prepare` сбрасывает `pack_port` (update-port сохраняет), а
+  `prepare_server_network` после `prepare` заново открывает порт активного
+  раздатчика; если не вышло — снимает пак и возвращает ошибку. При старте
+  раздатчика `runa-server.json` получает маркер `resourcePackHost: {file, url}`
+  (`set_hosted_resource_pack`). Старт GUI и запуск сервера (ядро/CLI)
+  проверяют маркер: если URL совпадает с `server.properties`, а TCP-порт
+  раздатчика не отвечает, пак автоматически отключается
+  (`require-resource-pack=false`, маркер снимается) с уведомлением; внешние
+  публичные URL не трогаются. При смене пака на запущенном сервере GUI
+  показывает предупреждение о перезапуске.
 - **GUI («Сервера»):** пункт сайдбара в группе «Сеть» рядом с «Друзьями»
   (`ServersPage.qml`). Покрывает список/выбор, `new` (EULA-тумблер, установка
   сразу или только метаданные), `import` (все overrides), `remove` с выбором
   `--files`, `start` (память, `--net`, автоустановка при необходимости),
   `stop`, `status` (PID/занятость), EULA-принятие, открытие папок, моды
-  (Modrinth search/install, локальный `.jar`, удаление) и `server net`
+  (Modrinth search/install, локальный `.jar`, удаление), ресурспаки сервера
+  (диалог: активный пак из `server.properties` с URL/SHA1/Required, отключение,
+  Modrinth поиск/установка, локальная библиотека `.zip`, добавление через
+  `FileDialog`, удаление, предложение пака с публичным http(s) URL и
+  переключателем require) и `server net`
   (prepare с опциональными сетью/портом, remove). Запуск из GUI идёт через
   `Server::spawn_managed`: stdin/stdout/stderr пайпатся, лог пишется в
   `logs/runa-server.log` построчно, команды уходят в stdin через
   `ManagedServer::send_command`, порт-вотчер работает как в CLI. Backend
   (`serversJson`, `serverLogText`, `serverConsole`, `serverModsJson`,
-  `serverModResultsJson`, `selectedServer`, `serverBusy*`) обновляет данные по
-  событиям `worker`; лог дочитывается в `Backend::tail_server_log` (хвост
+  `serverModResultsJson`, `serverResourcePacksJson`,
+  `serverResourcePackResultsJson`, `serverResourcePackUrl/Sha1/Required`,
+  `serverResourcePacksBusy`, `selectedServer`, `serverBusy*`) обновляет данные
+  по событиям `worker`; лог дочитывается в `Backend::tail_server_log` (хвост
   ограничен 120k символов). Ядро также отдаёт `Server::snapshot()`,
   `eula_accepted()`/`accept_eula()`, `prepare_server_network()` /
   `unprepare_server_network()`; `ServerSnapshot` — общий JSON для CLI `--json`
@@ -965,3 +1070,4 @@ Dev-переменная `RUNA_FRAME=qt|gtk` форсирует режим дл�
 - **Тесты:** `server::tests` (создание/EULA/импорт/команда запуска/порт/PID,
   `mods` (ручное добавление и проверка лоадера). После изменений — `./test.sh`
   и `./build.sh`.
+

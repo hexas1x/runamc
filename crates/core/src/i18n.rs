@@ -223,8 +223,8 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "  runa -Bp[dn] <name>              launch build" => {
             "  runa -Bp[dn] <имя>               запустить сборку"
         }
-        "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|r <file>|d]  build mods" => {
-            "  runa -Bm <имя> [l|s <з>|a <slug>|f <путь>|r <файл>|d]  моды сборки"
+        "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|F <dir>|r <file>|d]  build mods" => {
+            "  runa -Bm <имя> [l|s <з>|a <slug>|f <путь>|F <папка>|r <файл>|d]  моды сборки"
         }
         "  runa -Z[sj]                      net status (s status, j json)" => {
             "  runa -Z[sj]                      сеть: статус (s статус, j json)"
@@ -389,6 +389,9 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Install (if needed) and start a server" => {
             "Установить (при необходимости) и запустить сервер"
         }
+        "Delete the server's worlds so a fresh map is generated on next start" => {
+            "Удалить миры сервера, чтобы при следующем запуске создалась новая карта"
+        }
         "Override and save JVM memory in MiB" => "Переопределить и сохранить память JVM в МиБ",
         "Run in the background (PID file + log file)" => "Запустить в фоне (PID-файл и лог-файл)",
         "Prepare/update Runa's firewall rules for the server port via the helper" => {
@@ -464,7 +467,118 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "nothing found for \"{0}\"" => "ничего не найдено по запросу \"{0}\"",
         "added {0} {1} -> {2}" => "добавлен {0} {1} -> {2}",
         "added {0} -> {1}" => "добавлен {0} -> {1}",
+        "added {0} {1} from {2} -> {3}" => "добавлено {0} {1} из {2} -> {3}",
+        "renamed {0} -> {1} (name already taken)" => "переименован {0} -> {1} (имя уже занято)",
+        "skipped {0} duplicate(s): {1}" => "пропущено копий: {0} ({1})",
+        "ignored {0} file(s) that are not {1}" => {
+            "проигнорировано файлов не из категории «{1}»: {0}"
+        }
+        "Copy every .jar from a folder into mods/, skipping duplicates" => {
+            "Скопировать все .jar из папки в mods/ без дублей"
+        }
+        "Copy every .zip from a folder into resourcepacks/, skipping duplicates" => {
+            "Скопировать все .zip из папки в resourcepacks/ без дублей"
+        }
+        "Copy every .zip from a folder into shaderpacks/, skipping duplicates" => {
+            "Скопировать все .zip из папки в shaderpacks/ без дублей"
+        }
         "removed {0}" => "удалён {0}",
+        "no {0} in {1}" => "в {1} нет {0}",
+        "Manage resource packs of a build (Modrinth or local .zip)" => {
+            "Управление ресурспаками сборки (Modrinth или локальный .zip)"
+        }
+        "List installed resource pack files" => "Список установленных ресурспаков",
+        "Search Modrinth for this build's version" => "Поиск в Modrinth под версию этой сборки",
+        "Download a resource pack by slug into resourcepacks/" => {
+            "Скачать ресурспак по slug в resourcepacks/"
+        }
+        "Copy a locally downloaded .zip into resourcepacks/" => {
+            "Скопировать локальный .zip в resourcepacks/"
+        }
+        "Delete a resource pack file by name" => "Удалить файл ресурспака по имени",
+        "Print the build's resourcepacks folder (drop manual zips here)" => {
+            "Показать папку resourcepacks сборки (сюда кладут свои .zip)"
+        }
+        "Manage shader packs of a build (Modrinth or local .zip)" => {
+            "Управление шейдерами сборки (Modrinth или локальный .zip)"
+        }
+        "List installed shader pack files" => "Список установленных шейдеров",
+        "Download a shader pack by slug into shaderpacks/" => {
+            "Скачать шейдеры по slug в shaderpacks/"
+        }
+        "Copy a locally downloaded .zip into shaderpacks/" => {
+            "Скопировать локальный .zip в shaderpacks/"
+        }
+        "Delete a shader pack file by name" => "Удалить файл шейдеров по имени",
+        "Print the build's shaderpacks folder (drop manual zips here)" => {
+            "Показать папку shaderpacks сборки (сюда кладут свои .zip)"
+        }
+        "Manage resource packs of a server (Modrinth, local .zip, active pack)" => {
+            "Управление ресурспаками сервера (Modrinth, локальный .zip, активный пак)"
+        }
+        "Search Modrinth for this server's version" => "Поиск в Modrinth под версию этого сервера",
+        "Print the server's resourcepacks folder (drop manual zips here)" => {
+            "Показать папку resourcepacks сервера (сюда кладут свои .zip)"
+        }
+        "Advertise a local pack to joining players (writes server.properties)" => {
+            "Предложить локальный пак игрокам (пишет server.properties)"
+        }
+        "File name inside resourcepacks/" => "Имя файла в resourcepacks/",
+        "Public http(s) URL clients can download the pack from" => {
+            "Публичный http(s)-URL, откуда клиенты скачают пак"
+        }
+        "Kick clients that decline the pack (require-resource-pack)" => {
+            "Кикать клиентов, отказавшихся от пака (require-resource-pack)"
+        }
+        "Stop advertising a resource pack" => "Перестать предлагать ресурспак",
+        "Show the pack currently advertised in server.properties" => {
+            "Показать пак, указанный сейчас в server.properties"
+        }
+        "serving resource pack {0} to players: {1}" => "ресурспак {0} предлагается игрокам: {1}",
+        "sha1:     {0}" => "sha1:     {0}",
+        "required: {0}" => "обязателен: {0}",
+        "required:      {0}" => "обязателен:   {0}",
+        "resource pack: {0}" => "ресурспак: {0}",
+        "sha1:          {0}" => "sha1:          {0}",
+        "resource pack disabled; players use their own packs" => {
+            "ресурспак отключён; игроки используют свои паки"
+        }
+        "no resource pack configured" => "ресурспак не настроен",
+        "serving {0} at {1}; press Ctrl+C to stop" => {
+            "раздаю {0} по адресу {1}; Ctrl+C — остановить"
+        }
+        "invalid resource pack file name: {0}" => "неверное имя файла ресурспака: {0}",
+        "resource pack not found in {0}: {1}" => "ресурспак не найден в {0}: {1}",
+        "warning: no ZeroTier or LAN address found; friends cannot reach 127.0.0.1" => {
+            "предупреждение: не найден адрес ZeroTier или локальной сети; друзья не смогут открыть 127.0.0.1"
+        }
+        "resource pack host stopped; pack is no longer offered" => {
+            "раздача ресурспака остановлена; пак больше не предлагается"
+        }
+        "Resource pack {0} is hosted at {1}" => "Ресурспак {0} раздаётся по адресу {1}",
+        "Resource pack host TCP port {0} is open on {1}" => {
+            "TCP-порт {0} раздатчика ресурспаков открыт на {1}"
+        }
+        "Resource pack host port closed" => "Порт раздатчика ресурспаков закрыт",
+        "Failed to update nftables: {0}" => "Не удалось обновить nftables: {0}",
+        "Resource pack host started, but the firewall port could not be opened: {0}" => {
+            "Раздатчик ресурспака запущен, но порт в фаерволе открыть не удалось: {0}"
+        }
+        "Resource pack was not offered: the firewall port could not be opened: {0}" => {
+            "Ресурспак не предложен: не удалось открыть порт в фаерволе: {0}"
+        }
+        "Resource pack host port could not be reopened: {0}" => {
+            "Не удалось заново открыть порт раздатчика ресурспака: {0}"
+        }
+        "Resource pack host is not running; resource pack disabled on server {0}" => {
+            "Раздатчик ресурспака не запущен; ресурспак отключён на сервере {0}"
+        }
+        "Resource pack disabled on server {0}: its local host is not running" => {
+            "Ресурспак отключён на сервере {0}: его локальный раздатчик не запущен"
+        }
+        "warning: could not close the pack host firewall port: {0}" => {
+            "предупреждение: не удалось закрыть порт раздатчика в фаерволе: {0}"
+        }
         // ------------------------------------------------------ CLI servers
         "no servers yet — create one with: runa server new <name> --version <mc>" => {
             "серверов пока нет — создайте: runa server new <имя> --version <mc>"
@@ -489,6 +603,19 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "state:    {0}" => "состояние: {0}",
         "refusing to remove server {0} without --yes (worlds and mods may be lost with --files)" => {
             "отказ удалять сервер {0} без --yes (с --files миры и моды будут потеряны)"
+        }
+        "refusing to wipe server {0} without --yes (all worlds will be deleted)" => {
+            "отказ сбрасывать сервер {0} без --yes (все миры будут удалены)"
+        }
+        "no worlds found on server {0}" => "у сервера {0} нет миров",
+        "wiped worlds of server {0}: {1} folder(s) removed, {2} freed" => {
+            "миры сервера {0} сброшены: удалено папок {1}, освобождено {2}"
+        }
+        "server {0} is running — stop it before wiping worlds" => {
+            "сервер {0} запущен — остановите его перед сбросом миров"
+        }
+        "invalid level-name in server.properties: {0}" => {
+            "некорректное значение level-name в server.properties: {0}"
         }
         "removed server {0} and deleted {1}" => "сервер {0} удалён вместе с {1}",
         "removed server {0} from Runa (files kept in {1})" => {
@@ -781,6 +908,37 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Mods installed: {0}" => "Установлено модов: {0}",
         "Installed: {0}, errors: {1} — {2}" => "Установлено: {0}, ошибок: {1} — {2}",
         "ZeroTier diagnostics failed: {0}" => "Не удалось выполнить диагностику ZeroTier: {0}",
+        "Unknown content kind: {0}" => "Неизвестный вид контента: {0}",
+        "Loading resource packs from Modrinth…" => "Загружаю ресурспаки с Modrinth…",
+        "Loading shader packs from Modrinth…" => "Загружаю шейдеры с Modrinth…",
+        "No resource pack selected" => "Не выбрано ни одного ресурспака",
+        "No shader pack selected" => "Не выбран ни один шейдер",
+        "Installing selected resource packs…" => "Установка выбранных ресурспаков…",
+        "Installing selected shader packs…" => "Установка выбранных шейдеров…",
+        "Cannot add file: {0}" => "Не удалось добавить файл: {0}",
+        "Resource pack {0} added" => "Ресурспак {0} добавлен",
+        "Shader pack {0} added" => "Шейдер {0} добавлен",
+        "Resource pack {0} removed" => "Удалён ресурспак {0}",
+        "Shader pack {0} removed" => "Удалён шейдер {0}",
+        "Resource packs found: {0}" => "Найдено ресурспаков: {0}",
+        "Shader packs found: {0}" => "Найдено шейдеров: {0}",
+        "Preparing to install resource packs ({0})…" => "Подготовка установки ресурспаков ({0})…",
+        "Preparing to install shader packs ({0})…" => "Подготовка установки шейдеров ({0})…",
+        "Downloading resource pack {0} ({1}/{2})…" => "Скачиваю ресурспак {0} ({1}/{2})…",
+        "Downloading shader pack {0} ({1}/{2})…" => "Скачиваю шейдер {0} ({1}/{2})…",
+        "Resource packs installed: {0}" => "Установлено ресурспаков: {0}",
+        "Shader packs installed: {0}" => "Установлено шейдеров: {0}",
+        "Resource pack {0} is offered to players" => "Ресурспак {0} предложен игрокам",
+        "Cannot offer resource pack: {0}" => "Не удалось предложить ресурспак: {0}",
+        "Cannot disable resource pack: {0}" => "Не удалось отключить ресурспак: {0}",
+        "Cannot add resource pack: {0}" => "Не удалось добавить ресурспак: {0}",
+        "Cannot remove resource pack: {0}" => "Не удалось удалить ресурспак: {0}",
+        "Resource pack disabled — players use their own packs" => {
+            "Ресурспак отключён — игроки используют свои паки"
+        }
+        "Server resource packs found: {0}" => "Найдено ресурспаков сервера: {0}",
+        "Installing resource packs ({0})…" => "Установка ресурспаков ({0})…",
+        "Server resource packs installed: {0}" => "Ресурспаки сервера установлены: {0}",
         "Done" => "Готово",
         // --------------------------------------------------- local servers GUI
         "Cannot accept EULA: {0}" => "Не удалось принять EULA: {0}",
@@ -808,6 +966,13 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "Server {0} stopped (code {1})" => "Сервер {0} остановлен (код {1})",
         "Server {0} was not found" => "Сервер {0} не найден",
         "Stop server {0} before removing it" => "Остановите сервер {0} перед удалением",
+        "Stop server {0} before wiping its worlds" => "Остановите сервер {0} перед сбросом миров",
+        "Wiping worlds of server {0}…" => "Сброс миров сервера {0}…",
+        "Wiped worlds of server {0}: {1} folder(s), freed {2}" => {
+            "Миры сервера {0} сброшены: папок {1}, освобождено {2}"
+        }
+        "No worlds found to wipe on server {0}" => "У сервера {0} нет миров для сброса",
+        "Cannot wipe worlds: {0}" => "Не удалось сбросить миры: {0}",
         "Installing mods ({0})…" => "Установка модов ({0})…",
         "Installing server {0}…" => "Установка сервера {0}…",
         "Preparing server {0}…" => "Подготовка сервера {0}…",

@@ -10,6 +10,7 @@ use std::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use runa_core::config::{Config, WindowFrame};
+use runa_core::content::{self, ContentKind};
 use runa_core::i18n::{self, tf, tr, Language};
 use runa_core::instance::{Instance, Loader};
 use runa_core::launcher::{LaunchSettings, VersionInfo};
@@ -42,8 +43,10 @@ pub mod qobject {
         #[qproperty(QString, log_text, cxx_name = "logText")]
         #[qproperty(QString, versions_json, cxx_name = "versionsJson")]
         #[qproperty(QString, instances_json, cxx_name = "instancesJson")]
-        #[qproperty(QString, mods_json, cxx_name = "modsJson")]
-        #[qproperty(QString, mod_results_json, cxx_name = "modResultsJson")]
+        #[qproperty(QString, content_kind, cxx_name = "contentKind")]
+        #[qproperty(QString, content_json, cxx_name = "contentJson")]
+        #[qproperty(QString, content_results_json, cxx_name = "contentResultsJson")]
+        #[qproperty(bool, content_searching, cxx_name = "contentSearching")]
         #[qproperty(QString, selected_instance, cxx_name = "selectedInstance")]
         #[qproperty(QString, selected_version, cxx_name = "selectedVersion")]
         #[qproperty(QString, selected_loader, cxx_name = "selectedLoader")]
@@ -72,6 +75,40 @@ pub mod qobject {
         #[qproperty(QString, selected_server, cxx_name = "selectedServer")]
         #[qproperty(QString, server_mods_json, cxx_name = "serverModsJson")]
         #[qproperty(QString, server_mod_results_json, cxx_name = "serverModResultsJson")]
+        #[qproperty(
+            QString,
+            server_resourcepacks_json,
+            cxx_name = "serverResourcePacksJson"
+        )]
+        #[qproperty(
+            QString,
+            server_resourcepack_results_json,
+            cxx_name = "serverResourcePackResultsJson"
+        )]
+        #[qproperty(bool, server_resourcepacks_busy, cxx_name = "serverResourcePacksBusy")]
+        #[qproperty(QString, server_resource_pack_url, cxx_name = "serverResourcePackUrl")]
+        #[qproperty(
+            QString,
+            server_resource_pack_sha1,
+            cxx_name = "serverResourcePackSha1"
+        )]
+        #[qproperty(
+            bool,
+            server_resource_pack_required,
+            cxx_name = "serverResourcePackRequired"
+        )]
+        #[qproperty(QString, server_pack_host_url, cxx_name = "serverResourcePackHostUrl")]
+        #[qproperty(
+            QString,
+            server_pack_host_file,
+            cxx_name = "serverResourcePackHostFile"
+        )]
+        #[qproperty(
+            QString,
+            server_pack_host_server,
+            cxx_name = "serverResourcePackHostServer"
+        )]
+        #[qproperty(bool, server_pack_host_busy, cxx_name = "serverResourcePackHostBusy")]
         #[qproperty(QString, server_log_text, cxx_name = "serverLogText")]
         #[qproperty(bool, server_busy, cxx_name = "serverBusy")]
         #[qproperty(QString, server_busy_name, cxx_name = "serverBusyName")]
@@ -113,24 +150,32 @@ pub mod qobject {
         fn play_selected(self: Pin<&mut Self>);
 
         #[qinvokable]
-        #[cxx_name = "searchMods"]
-        fn search_mods(self: Pin<&mut Self>, query: &QString);
+        #[cxx_name = "selectContentKind"]
+        fn select_content_kind(self: Pin<&mut Self>, kind: &QString);
 
         #[qinvokable]
-        #[cxx_name = "installMods"]
-        fn install_mods(self: Pin<&mut Self>, slugs_json: &QString);
+        #[cxx_name = "searchContent"]
+        fn search_content(self: Pin<&mut Self>, query: &QString);
 
         #[qinvokable]
-        #[cxx_name = "refreshMods"]
-        fn refresh_mods(self: Pin<&mut Self>);
+        #[cxx_name = "installContent"]
+        fn install_content(self: Pin<&mut Self>, slugs_json: &QString);
 
         #[qinvokable]
-        #[cxx_name = "openModsDir"]
-        fn open_mods_dir(self: Pin<&mut Self>);
+        #[cxx_name = "refreshContent"]
+        fn refresh_content(self: Pin<&mut Self>);
 
         #[qinvokable]
-        #[cxx_name = "removeMod"]
-        fn remove_mod(self: Pin<&mut Self>, file: &QString);
+        #[cxx_name = "openContentDir"]
+        fn open_content_dir(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "removeContent"]
+        fn remove_content(self: Pin<&mut Self>, file: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "addContentFileUrl"]
+        fn add_content_file_url(self: Pin<&mut Self>, url: &QString);
 
         #[qinvokable]
         #[cxx_name = "applyMemory"]
@@ -272,6 +317,10 @@ pub mod qobject {
         fn remove_server(self: Pin<&mut Self>, name: &QString, files: bool);
 
         #[qinvokable]
+        #[cxx_name = "wipeServer"]
+        fn wipe_server(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
         #[cxx_name = "installServer"]
         fn install_server(self: Pin<&mut Self>, name: &QString);
 
@@ -325,6 +374,65 @@ pub mod qobject {
         fn remove_server_mod(self: Pin<&mut Self>, name: &QString, file: &QString);
 
         #[qinvokable]
+        #[cxx_name = "searchServerResourcePacks"]
+        fn search_server_resource_packs(self: Pin<&mut Self>, name: &QString, query: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "installServerResourcePacks"]
+        fn install_server_resource_packs(
+            self: Pin<&mut Self>,
+            name: &QString,
+            slugs_json: &QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "refreshServerResourcePacks"]
+        fn refresh_server_resource_packs(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "addServerResourcePackFileUrl"]
+        fn add_server_resource_pack_file_url(self: Pin<&mut Self>, name: &QString, url: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "removeServerResourcePackFile"]
+        fn remove_server_resource_pack_file(self: Pin<&mut Self>, name: &QString, file: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "useServerResourcePack"]
+        fn use_server_resource_pack(
+            self: Pin<&mut Self>,
+            name: &QString,
+            file: &QString,
+            url: &QString,
+            require: bool,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "clearServerResourcePack"]
+        fn clear_server_resource_pack(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "startServerResourcePackHost"]
+        fn start_server_resource_pack_host(
+            self: Pin<&mut Self>,
+            name: &QString,
+            file: &QString,
+            require: bool,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "stopServerResourcePackHost"]
+        fn stop_server_resource_pack_host(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "shutdownPackHost"]
+        fn shutdown_pack_host(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "openServerResourcePackDir"]
+        fn open_server_resource_pack_dir(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
         #[cxx_name = "openServerDir"]
         fn open_server_dir(self: Pin<&mut Self>, name: &QString, mods: bool);
     }
@@ -342,8 +450,11 @@ pub struct BackendRust {
     log_text: QString,
     versions_json: QString,
     instances_json: QString,
-    mods_json: QString,
-    mod_results_json: QString,
+    content_kind: QString,
+    content_kind_value: ContentKind,
+    content_json: QString,
+    content_results_json: QString,
+    content_searching: bool,
     selected_instance: QString,
     selected_version: QString,
     selected_loader: QString,
@@ -375,6 +486,16 @@ pub struct BackendRust {
     selected_server: QString,
     server_mods_json: QString,
     server_mod_results_json: QString,
+    server_resourcepacks_json: QString,
+    server_resourcepack_results_json: QString,
+    server_resourcepacks_busy: bool,
+    server_resource_pack_url: QString,
+    server_resource_pack_sha1: QString,
+    server_resource_pack_required: bool,
+    server_pack_host_url: QString,
+    server_pack_host_file: QString,
+    server_pack_host_server: QString,
+    server_pack_host_busy: bool,
     server_log_text: QString,
     server_busy: bool,
     server_busy_name: QString,
@@ -407,6 +528,8 @@ pub struct BackendRust {
     server_sessions: HashMap<String, UnboundedSender<String>>,
     server_busy_labels: HashMap<String, String>,
     server_load_error: Option<String>,
+    pack_host_generation: u64,
+    pack_host_stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 fn instances_json(instances: &[Instance], root: &RootPaths) -> String {
@@ -447,6 +570,40 @@ fn server_mods_json(server: Option<&Server>) -> String {
         .and_then(|dir| mods::list_dir(&dir).ok())
         .unwrap_or_default();
     serde_json::to_string(&mods).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn server_resourcepacks_json(server: Option<&Server>) -> String {
+    let packs = server
+        .and_then(|server| server.resourcepacks_dir().ok())
+        .and_then(|dir| content::list(ContentKind::ResourcePack, &dir).ok())
+        .unwrap_or_default();
+    serde_json::to_string(&packs).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Convert a QML file-dialog URL (`file:///path` with percent escapes) or a
+/// plain path into a local filesystem path.
+fn local_path_from_url(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("file://") else {
+        return PathBuf::from(trimmed);
+    };
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = &rest[index + 1..index + 3];
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn build_servers_json(rows: &[ServerSnapshot], config: &Config, helper: &HelperReport) -> String {
@@ -502,11 +659,51 @@ fn accent_seed(name: &str) -> i32 {
     (hash % 8) as i32
 }
 
-fn mods_json(root: &RootPaths, build: Option<&Instance>) -> String {
-    let mods = build
-        .and_then(|build| mods::list(root, build).ok())
+fn content_json(root: &RootPaths, build: Option<&Instance>, kind: ContentKind) -> String {
+    let files = build
+        .and_then(|build| content::list(kind, &build.dir(root).join(kind.folder())).ok())
         .unwrap_or_default();
-    serde_json::to_string(&mods).unwrap_or_else(|_| "[]".to_string())
+    serde_json::to_string(&files).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn content_search_status(kind: ContentKind) -> &'static str {
+    match kind {
+        ContentKind::Mod => tr("Loading mods from Modrinth…"),
+        ContentKind::ResourcePack => tr("Loading resource packs from Modrinth…"),
+        ContentKind::Shader => tr("Loading shader packs from Modrinth…"),
+    }
+}
+
+fn content_found_status(kind: ContentKind, count: usize) -> String {
+    match kind {
+        ContentKind::Mod => tf("Mods found: {0}", &[&count]),
+        ContentKind::ResourcePack => tf("Resource packs found: {0}", &[&count]),
+        ContentKind::Shader => tf("Shader packs found: {0}", &[&count]),
+    }
+}
+
+fn content_install_status(kind: ContentKind) -> &'static str {
+    match kind {
+        ContentKind::Mod => tr("Installing selected mods…"),
+        ContentKind::ResourcePack => tr("Installing selected resource packs…"),
+        ContentKind::Shader => tr("Installing selected shader packs…"),
+    }
+}
+
+fn content_added_status(kind: ContentKind, file: &str) -> String {
+    match kind {
+        ContentKind::Mod => tf("Mod {0} added", &[&file]),
+        ContentKind::ResourcePack => tf("Resource pack {0} added", &[&file]),
+        ContentKind::Shader => tf("Shader pack {0} added", &[&file]),
+    }
+}
+
+fn content_removed_status(kind: ContentKind, file: &str) -> String {
+    match kind {
+        ContentKind::Mod => tf("Mod {0} removed", &[&file]),
+        ContentKind::ResourcePack => tf("Resource pack {0} removed", &[&file]),
+        ContentKind::Shader => tf("Shader pack {0} removed", &[&file]),
+    }
 }
 
 fn build_net_json(
@@ -618,7 +815,12 @@ impl Default for BackendRust {
         let root_paths = RootPaths::new(root.clone());
         let instances = Instance::list(&root_paths).unwrap_or_default();
         let selected = instances.first().cloned();
-        let mods = mods_json(&root_paths, selected.as_ref());
+        let initial_kind = match start_page.as_str() {
+            "resourcepacks" | "resourcepacks-installed" => ContentKind::ResourcePack,
+            "shaders" | "shaders-installed" => ContentKind::Shader,
+            _ => ContentKind::Mod,
+        };
+        let content_json = content_json(&root_paths, selected.as_ref(), initial_kind);
         let (sel_name, sel_version, sel_loader, sel_path) = match &selected {
             Some(build) => (
                 build.name.clone(),
@@ -645,10 +847,22 @@ impl Default for BackendRust {
             None,
             None,
         );
-        let (server_list, server_load_error) = match Server::list(&root_paths) {
+        let (mut server_list, server_load_error) = match Server::list(&root_paths) {
             Ok(list) => (list, None),
             Err(error) => (Vec::new(), Some(format!("{error:#}"))),
         };
+        let mut stale_pack_servers = Vec::new();
+        for server in &mut server_list {
+            if let Ok(Some(_)) = server.reconcile_hosted_resource_pack() {
+                stale_pack_servers.push(server.name.clone());
+            }
+        }
+        let stale_pack_notice = (!stale_pack_servers.is_empty()).then(|| {
+            tf(
+                "Resource pack disabled on server {0}: its local host is not running",
+                &[&stale_pack_servers.join(", ")],
+            )
+        });
         let server_rows: Vec<ServerSnapshot> = server_list
             .iter()
             .filter_map(|server| server.snapshot().ok())
@@ -657,6 +871,18 @@ impl Default for BackendRust {
         let selected_server_name = server_list.first().map(|server| server.name.clone());
         let selected_server_build = server_list.first().cloned();
         let server_mods = server_mods_json(selected_server_build.as_ref());
+        let server_resourcepacks = server_resourcepacks_json(selected_server_build.as_ref());
+        let server_pack_status = selected_server_build
+            .as_ref()
+            .and_then(|server| server.resource_pack_status().ok());
+        let (server_pack_url, server_pack_sha1, server_pack_required) = match server_pack_status {
+            Some(status) => (
+                status.url.unwrap_or_default(),
+                status.sha1.unwrap_or_default(),
+                status.required,
+            ),
+            None => (String::new(), String::new(), false),
+        };
         let server_log_path = selected_server_build
             .as_ref()
             .and_then(|server| server.log_path().ok());
@@ -668,6 +894,9 @@ impl Default for BackendRust {
         };
 
         let (tx, rx) = unbounded_channel();
+        if let Some(notice) = stale_pack_notice {
+            let _ = tx.send(Event::ServerMessage(notice));
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -688,8 +917,11 @@ impl Default for BackendRust {
             log_text: QString::from(""),
             versions_json: QString::from("[]"),
             instances_json: QString::from(instances_json.as_str()),
-            mods_json: QString::from(mods.as_str()),
-            mod_results_json: QString::from("[]"),
+            content_kind: QString::from(initial_kind.key()),
+            content_kind_value: initial_kind,
+            content_json: QString::from(content_json.as_str()),
+            content_results_json: QString::from("[]"),
+            content_searching: false,
             selected_instance: QString::from(sel_name.as_str()),
             selected_version: QString::from(sel_version.as_str()),
             selected_loader: QString::from(sel_loader.as_str()),
@@ -719,6 +951,16 @@ impl Default for BackendRust {
             selected_server: QString::from(selected_server_name.as_deref().unwrap_or_default()),
             server_mods_json: QString::from(server_mods.as_str()),
             server_mod_results_json: QString::from("[]"),
+            server_resourcepacks_json: QString::from(server_resourcepacks.as_str()),
+            server_resourcepack_results_json: QString::from("[]"),
+            server_resourcepacks_busy: false,
+            server_resource_pack_url: QString::from(server_pack_url.as_str()),
+            server_resource_pack_sha1: QString::from(server_pack_sha1.as_str()),
+            server_resource_pack_required: server_pack_required,
+            server_pack_host_url: QString::from(""),
+            server_pack_host_file: QString::from(""),
+            server_pack_host_server: QString::from(""),
+            server_pack_host_busy: false,
             server_log_text: QString::from(""),
             server_busy: false,
             server_busy_name: QString::from(""),
@@ -750,6 +992,8 @@ impl Default for BackendRust {
             server_sessions: HashMap::new(),
             server_busy_labels: HashMap::new(),
             server_load_error,
+            pack_host_generation: 0,
+            pack_host_stop: None,
         }
     }
 }
@@ -879,24 +1123,29 @@ impl qobject::Backend {
         self.as_mut().start(true);
     }
 
-    pub fn search_mods(mut self: Pin<&mut Self>, query: &QString) {
-        let build = self.selected_instance().to_string();
-        if build.is_empty() {
-            self.as_mut()
-                .set_status(QString::from(tr("Select a build first")));
+    pub fn select_content_kind(mut self: Pin<&mut Self>, kind: &QString) {
+        let Some(parsed) = ContentKind::parse_key(&kind.to_string()) else {
+            self.as_mut().set_status(QString::from(tf(
+                "Unknown content kind: {0}",
+                &[&kind.to_string()],
+            )));
+            return;
+        };
+        if self.as_ref().rust().content_kind_value == parsed {
             return;
         }
-        if *self.busy() {
-            return;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.content_kind_value = parsed;
+            rust.content_searching = false;
         }
-        let query = query.to_string();
-        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
-        worker::search_mods(&rt, root, tx, build, query);
-        self.as_mut()
-            .set_status(QString::from(tr("Loading mods from Modrinth…")));
+        self.as_mut().set_content_kind(QString::from(parsed.key()));
+        self.as_mut().set_content_searching(false);
+        self.as_mut().set_content_results_json(QString::from("[]"));
+        self.as_mut().reload_content();
     }
 
-    pub fn install_mods(mut self: Pin<&mut Self>, slugs_json: &QString) {
+    pub fn search_content(mut self: Pin<&mut Self>, query: &QString) {
         let build = self.selected_instance().to_string();
         if build.is_empty() {
             self.as_mut()
@@ -906,6 +1155,26 @@ impl qobject::Backend {
         if *self.busy() {
             return;
         }
+        let kind = self.as_ref().rust().content_kind_value;
+        let query = query.to_string();
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        self.as_mut().set_content_searching(true);
+        worker::search_content(&rt, root, tx, build, kind, query);
+        self.as_mut()
+            .set_status(QString::from(content_search_status(kind)));
+    }
+
+    pub fn install_content(mut self: Pin<&mut Self>, slugs_json: &QString) {
+        let build = self.selected_instance().to_string();
+        if build.is_empty() {
+            self.as_mut()
+                .set_status(QString::from(tr("Select a build first")));
+            return;
+        }
+        if *self.busy() {
+            return;
+        }
+        let kind = self.as_ref().rust().content_kind_value;
         let slugs: Vec<String> = match serde_json::from_str(&slugs_json.to_string()) {
             Ok(slugs) => slugs,
             Err(error) => {
@@ -915,30 +1184,36 @@ impl qobject::Backend {
             }
         };
         if slugs.is_empty() {
-            self.as_mut()
-                .set_status(QString::from(tr("No mod selected")));
+            let message = match kind {
+                ContentKind::Mod => tr("No mod selected"),
+                ContentKind::ResourcePack => tr("No resource pack selected"),
+                ContentKind::Shader => tr("No shader pack selected"),
+            };
+            self.as_mut().set_status(QString::from(message));
             return;
         }
         let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
-        worker::install_mods(&rt, root, tx, build, slugs);
+        worker::install_content(&rt, root, tx, build, kind, slugs);
         self.as_mut().set_busy(true);
         self.as_mut().set_progress(0.0);
         self.as_mut()
-            .set_status(QString::from(tr("Installing selected mods…")));
+            .set_status(QString::from(content_install_status(kind)));
     }
 
-    pub fn refresh_mods(mut self: Pin<&mut Self>) {
-        self.as_mut().reload_mods();
-        self.as_mut().set_mod_results_json(QString::from("[]"));
+    pub fn refresh_content(mut self: Pin<&mut Self>) {
+        self.as_mut().reload_content();
+        self.as_mut().set_content_results_json(QString::from("[]"));
+        self.as_mut().set_content_searching(false);
     }
 
-    pub fn open_mods_dir(mut self: Pin<&mut Self>) {
+    pub fn open_content_dir(mut self: Pin<&mut Self>) {
         let build_name = self.selected_instance().to_string();
         if build_name.is_empty() {
             self.as_mut()
                 .set_status(QString::from(tr("Select a build first")));
             return;
         }
+        let kind = self.as_ref().rust().content_kind_value;
         let root = RootPaths::new(self.as_ref().rust().root.clone());
         let build = match Instance::load(&root, &build_name) {
             Ok(build) => build,
@@ -948,53 +1223,57 @@ impl qobject::Backend {
                 return;
             }
         };
-        let dir = build.mods_dir(&root);
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.as_mut().set_status(QString::from(tf(
-                "Cannot create {0}: {1}",
-                &[&dir.display(), &error],
-            )));
+        let dir = build.dir(&root).join(kind.folder());
+        self.as_mut().open_dir(dir);
+    }
+
+    pub fn add_content_file_url(mut self: Pin<&mut Self>, url: &QString) {
+        let build_name = self.selected_instance().to_string();
+        if build_name.is_empty() {
+            self.as_mut()
+                .set_status(QString::from(tr("Select a build first")));
             return;
         }
-
-        let spawned = if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg(&dir).spawn()
-        } else if cfg!(windows) {
-            std::process::Command::new("explorer").arg(&dir).spawn()
-        } else {
-            std::process::Command::new("xdg-open").arg(&dir).spawn()
-        };
-        match spawned {
-            Ok(_) => self
-                .as_mut()
-                .set_status(QString::from(tr("Mods folder opened"))),
-            Err(error) => self.as_mut().set_status(QString::from(tf(
-                "Cannot open {0}: {1}",
-                &[&dir.display(), &error],
-            ))),
+        let kind = self.as_ref().rust().content_kind_value;
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let source = local_path_from_url(&url.to_string());
+        let result = (|| -> anyhow::Result<String> {
+            let build = Instance::load(&root, &build_name)?;
+            let dir = build.dir(&root).join(kind.folder());
+            content::install_file(kind, build.loader, &dir, &source)
+        })();
+        match result {
+            Ok(file) => {
+                self.as_mut().reload_content();
+                self.as_mut()
+                    .set_status(QString::from(content_added_status(kind, &file)));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot add file: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
         }
     }
 
-    pub fn remove_mod(mut self: Pin<&mut Self>, file: &QString) {
+    pub fn remove_content(mut self: Pin<&mut Self>, file: &QString) {
         let file = file.to_string();
         let build_name = self.selected_instance().to_string();
         if build_name.is_empty() {
             return;
         }
+        let kind = self.as_ref().rust().content_kind_value;
         let root = RootPaths::new(self.as_ref().rust().root.clone());
-        let build = match Instance::load(&root, &build_name) {
-            Ok(build) => build,
-            Err(error) => {
-                self.as_mut()
-                    .set_status(QString::from(tf("Error: {0}", &[&format!("{error:#}")])));
-                return;
-            }
-        };
-        match mods::remove(&root, &build, &file) {
+        let result = (|| -> anyhow::Result<()> {
+            let build = Instance::load(&root, &build_name)?;
+            content::remove(&build.dir(&root).join(kind.folder()), &file)
+        })();
+        match result {
             Ok(()) => {
-                self.as_mut().reload_mods();
+                self.as_mut().reload_content();
                 self.as_mut()
-                    .set_status(QString::from(tf("Mod {0} removed", &[&file])));
+                    .set_status(QString::from(content_removed_status(kind, &file)));
             }
             Err(error) => {
                 self.as_mut()
@@ -1638,6 +1917,29 @@ impl qobject::Backend {
         }
     }
 
+    pub fn wipe_server(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let running = self
+            .as_ref()
+            .rust()
+            .server_rows
+            .iter()
+            .find(|server| server.name == name)
+            .is_some_and(|server| server.running);
+        if running {
+            self.as_mut().set_status(QString::from(tf(
+                "Stop server {0} before wiping its worlds",
+                &[&name],
+            )));
+            return;
+        }
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::wipe_server(&rt, root, tx, name);
+    }
+
     pub fn install_server(self: Pin<&mut Self>, name: &QString) {
         let name = name.to_string();
         if self.as_ref().rust().server_busy_labels.contains_key(&name) {
@@ -1861,6 +2163,263 @@ impl qobject::Backend {
         }
     }
 
+    pub fn search_server_resource_packs(self: Pin<&mut Self>, name: &QString, query: &QString) {
+        let name = name.to_string();
+        if name.is_empty() {
+            return;
+        }
+        let query = query.to_string();
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::search_server_resource_packs(&rt, root, tx, name, query);
+    }
+
+    pub fn install_server_resource_packs(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        slugs_json: &QString,
+    ) {
+        let name = name.to_string();
+        if name.is_empty() || self.as_ref().rust().server_busy_labels.contains_key(&name) {
+            return;
+        }
+        let slugs: Vec<String> = match serde_json::from_str(&slugs_json.to_string()) {
+            Ok(slugs) => slugs,
+            Err(error) => {
+                self.as_mut()
+                    .set_status(QString::from(tf("Mod list error: {0}", &[&error])));
+                return;
+            }
+        };
+        if slugs.is_empty() {
+            self.as_mut()
+                .set_status(QString::from(tr("No resource pack selected")));
+            return;
+        }
+        let (rt, tx, root, _jobs) = self.as_ref().worker_handle();
+        worker::install_server_resource_packs(&rt, root, tx, name, slugs);
+    }
+
+    pub fn refresh_server_resource_packs(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        if name.is_empty()
+            || self.as_ref().rust().selected_server_name.as_deref() != Some(name.as_str())
+        {
+            return;
+        }
+        self.as_mut().reload_server_resourcepacks();
+        self.as_mut()
+            .set_server_resourcepack_results_json(QString::from("[]"));
+    }
+
+    pub fn add_server_resource_pack_file_url(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        url: &QString,
+    ) {
+        let name = name.to_string();
+        let source = local_path_from_url(&url.to_string());
+        let result = (|| -> anyhow::Result<String> {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let server = Server::load(&root, &name)?;
+            let dir = server.resourcepacks_dir()?;
+            content::install_file(ContentKind::ResourcePack, server.loader, &dir, &source)
+        })();
+        match result {
+            Ok(file) => {
+                self.as_mut().reload_server_resourcepacks();
+                self.as_mut()
+                    .set_status(QString::from(tf("Resource pack {0} added", &[&file])));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot add resource pack: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn remove_server_resource_pack_file(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        file: &QString,
+    ) {
+        let name = name.to_string();
+        let file = file.to_string();
+        let result = (|| -> anyhow::Result<()> {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let server = Server::load(&root, &name)?;
+            let dir = server.resourcepacks_dir()?;
+            content::remove(&dir, &file)
+        })();
+        match result {
+            Ok(()) => {
+                self.as_mut().reload_server_resourcepacks();
+                self.as_mut()
+                    .set_status(QString::from(tf("Resource pack {0} removed", &[&file])));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot remove resource pack: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn use_server_resource_pack(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        file: &QString,
+        url: &QString,
+        require: bool,
+    ) {
+        if self.as_ref().rust().server_pack_host_server.to_string() == name.to_string() {
+            if let Some(stop) = self.as_mut().rust_mut().pack_host_stop.take() {
+                let _ = stop.send(());
+            }
+        }
+        let name = name.to_string();
+        let file = file.to_string();
+        let url = url.to_string();
+        let result = (|| -> anyhow::Result<()> {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let mut server = Server::load(&root, &name)?;
+            server.set_resource_pack(&file, &url, require)?;
+            self.as_mut().publish_server_pack_status(Some(&server));
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Resource pack {0} is offered to players",
+                    &[&file],
+                )));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot offer resource pack: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn clear_server_resource_pack(mut self: Pin<&mut Self>, name: &QString) {
+        if self.as_ref().rust().server_pack_host_server.to_string() == name.to_string() {
+            if let Some(stop) = self.as_mut().rust_mut().pack_host_stop.take() {
+                let _ = stop.send(());
+            }
+        }
+        let name = name.to_string();
+        let result = (|| -> anyhow::Result<()> {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let mut server = Server::load(&root, &name)?;
+            server.clear_resource_pack()?;
+            self.as_mut().publish_server_pack_status(Some(&server));
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.as_mut().set_status(QString::from(tr(
+                    "Resource pack disabled — players use their own packs",
+                )));
+            }
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot disable resource pack: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
+    pub fn start_server_resource_pack_host(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        file: &QString,
+        require: bool,
+    ) {
+        let name = name.to_string();
+        let file = file.to_string();
+        let (rt, tx) = self.as_ref().net_handle();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let generation = {
+            let mut rust = self.as_mut().rust_mut();
+            if let Some(previous) = rust.pack_host_stop.take() {
+                let _ = previous.send(());
+            }
+            rust.pack_host_generation = rust.pack_host_generation.wrapping_add(1);
+            rust.pack_host_stop = Some(stop_tx);
+            rust.pack_host_generation
+        };
+        self.as_mut().set_server_pack_host_busy(true);
+        self.as_mut()
+            .set_server_pack_host_server(QString::from(&name));
+        self.as_mut()
+            .set_server_pack_host_file(QString::from(&file));
+        self.as_mut().set_server_pack_host_url(QString::from(""));
+        let firewall_applied = self
+            .as_ref()
+            .rust()
+            .helper_report
+            .response
+            .as_ref()
+            .and_then(|response| response.state.as_ref())
+            .is_some_and(|state| state.applied);
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        worker::start_server_pack_host(
+            &rt,
+            root,
+            tx,
+            generation,
+            name,
+            file,
+            require,
+            firewall_applied,
+            stop_rx,
+        );
+    }
+
+    pub fn stop_server_resource_pack_host(mut self: Pin<&mut Self>) {
+        let name = self.as_ref().rust().server_pack_host_server.to_string();
+        let url = self.as_ref().rust().server_pack_host_url.to_string();
+        if let Some(stop) = self.as_mut().rust_mut().pack_host_stop.take() {
+            let _ = stop.send(());
+        }
+        if !name.is_empty() {
+            self.as_mut().clear_hosted_pack_for(&name, &url);
+            self.as_mut().refresh_pack_status_if_selected(&name);
+        }
+    }
+
+    /// Called when the window closes: stop the pack host and remove the now
+    /// dead URL from `server.properties` synchronously.
+    pub fn shutdown_pack_host(mut self: Pin<&mut Self>) {
+        let name = self.as_ref().rust().server_pack_host_server.to_string();
+        let url = self.as_ref().rust().server_pack_host_url.to_string();
+        if let Some(stop) = self.as_mut().rust_mut().pack_host_stop.take() {
+            let _ = stop.send(());
+        }
+        if !name.is_empty() {
+            self.as_mut().clear_hosted_pack_for(&name, &url);
+        }
+    }
+
+    pub fn open_server_resource_pack_dir(mut self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string();
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        match Server::load(&root, &name).and_then(|server| server.resourcepacks_dir()) {
+            Ok(dir) => self.as_mut().open_dir(dir),
+            Err(error) => {
+                self.as_mut().set_status(QString::from(tf(
+                    "Cannot open folder: {0}",
+                    &[&format!("{error:#}")],
+                )));
+            }
+        }
+    }
+
     pub fn open_server_dir(mut self: Pin<&mut Self>, name: &QString, mods: bool) {
         let name = name.to_string();
         let root = RootPaths::new(self.as_ref().rust().root.clone());
@@ -1958,15 +2517,25 @@ impl qobject::Backend {
                     self.as_mut().set_progress(0.0);
                     self.as_mut().set_status(QString::from(error));
                 }
-                Event::ModResults(hits) => {
-                    let count = hits.len();
-                    let json = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
-                    self.as_mut().set_mod_results_json(QString::from(&json));
-                    self.as_mut()
-                        .set_status(QString::from(tf("Mods found: {0}", &[&count])));
+                Event::ContentResults { kind, hits } => {
+                    if self.as_ref().rust().content_kind_value == kind {
+                        let count = hits.len();
+                        let json =
+                            serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
+                        self.as_mut().set_content_results_json(QString::from(&json));
+                        self.as_mut()
+                            .set_status(QString::from(content_found_status(kind, count)));
+                    }
                 }
-                Event::ModsChanged => {
-                    self.as_mut().reload_mods();
+                Event::ContentSearching { kind, busy } => {
+                    if self.as_ref().rust().content_kind_value == kind {
+                        self.as_mut().set_content_searching(busy);
+                    }
+                }
+                Event::ContentChanged { kind } => {
+                    if self.as_ref().rust().content_kind_value == kind {
+                        self.as_mut().reload_content();
+                    }
                 }
                 Event::NetStatus(payload) => {
                     {
@@ -2057,6 +2626,67 @@ impl qobject::Backend {
                 }
                 Event::ServerModsChanged => {
                     self.as_mut().reload_server_mods();
+                }
+                Event::ServerResourcePacksBusy(busy) => {
+                    self.as_mut().set_server_resourcepacks_busy(busy);
+                }
+                Event::ServerResourcePackResults(hits) => {
+                    let count = hits.len();
+                    let json = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
+                    self.as_mut()
+                        .set_server_resourcepack_results_json(QString::from(&json));
+                    self.as_mut().set_status(QString::from(tf(
+                        "Server resource packs found: {0}",
+                        &[&count],
+                    )));
+                }
+                Event::ServerResourcePacksChanged => {
+                    self.as_mut().reload_server_resourcepacks();
+                }
+                Event::ServerPackHostBusy { generation, busy } => {
+                    if self.as_ref().rust().pack_host_generation == generation {
+                        self.as_mut().set_server_pack_host_busy(busy);
+                    }
+                }
+                Event::ServerPackHostStarted {
+                    generation,
+                    server,
+                    file,
+                    url,
+                } => {
+                    if self.as_ref().rust().pack_host_generation == generation {
+                        self.as_mut().set_server_pack_host_busy(false);
+                        self.as_mut()
+                            .set_server_pack_host_server(QString::from(&server));
+                        self.as_mut()
+                            .set_server_pack_host_file(QString::from(&file));
+                        self.as_mut().set_server_pack_host_url(QString::from(&url));
+                    }
+                    self.as_mut().refresh_pack_status_if_selected(&server);
+                    self.as_mut().set_status(QString::from(tf(
+                        "Resource pack {0} is hosted at {1}",
+                        &[&file, &url],
+                    )));
+                }
+                Event::ServerPackHostStopped { generation, server } => {
+                    if self.as_ref().rust().pack_host_generation == generation {
+                        self.as_mut().set_server_pack_host_busy(false);
+                        self.as_mut().set_server_pack_host_server(QString::from(""));
+                        self.as_mut().set_server_pack_host_file(QString::from(""));
+                        self.as_mut().set_server_pack_host_url(QString::from(""));
+                        self.as_mut().rust_mut().pack_host_stop = None;
+                    }
+                    self.as_mut().refresh_pack_status_if_selected(&server);
+                }
+                Event::ServerPackHostInvalidate { server } => {
+                    if self.as_ref().rust().server_pack_host_server.to_string() == server {
+                        let url = self.as_ref().rust().server_pack_host_url.to_string();
+                        if let Some(stop) = self.as_mut().rust_mut().pack_host_stop.take() {
+                            let _ = stop.send(());
+                        }
+                        self.as_mut().clear_hosted_pack_for(&server, &url);
+                        self.as_mut().refresh_pack_status_if_selected(&server);
+                    }
                 }
             }
         }
@@ -2258,13 +2888,14 @@ impl qobject::Backend {
 
     fn apply_selected(mut self: Pin<&mut Self>, build: Option<Instance>) {
         let root = RootPaths::new(self.as_ref().rust().root.clone());
-        let (name, version, loader, path, mods) = match &build {
+        let kind = self.as_ref().rust().content_kind_value;
+        let (name, version, loader, path, files) = match &build {
             Some(build) => (
                 build.name.clone(),
                 build.version.clone(),
                 build.loader.as_str().to_string(),
                 build.dir(&root).display().to_string(),
-                mods_json(&root, Some(build)),
+                content_json(&root, Some(build), kind),
             ),
             None => (
                 String::new(),
@@ -2280,15 +2911,20 @@ impl qobject::Backend {
         self.as_mut().set_selected_loader(QString::from(&loader));
         self.as_mut()
             .set_selected_instance_path(QString::from(&path));
-        self.as_mut().set_mods_json(QString::from(&mods));
-        self.as_mut().set_mod_results_json(QString::from("[]"));
+        self.as_mut().set_content_json(QString::from(&files));
+        self.as_mut().set_content_results_json(QString::from("[]"));
+        self.as_mut().set_content_searching(false);
     }
 
-    fn reload_mods(mut self: Pin<&mut Self>) {
+    fn reload_content(mut self: Pin<&mut Self>) {
         let root = RootPaths::new(self.as_ref().rust().root.clone());
-        let build = self.as_ref().rust().selected_build.clone();
-        let json = mods_json(&root, build.as_ref());
-        self.as_mut().set_mods_json(QString::from(&json));
+        let (build, kind) = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            (rust.selected_build.clone(), rust.content_kind_value)
+        };
+        let json = content_json(&root, build.as_ref(), kind);
+        self.as_mut().set_content_json(QString::from(&json));
     }
 
     /// Reload dedicated servers from disk and update the selected server.
@@ -2356,6 +2992,7 @@ impl qobject::Backend {
             .as_deref()
             .and_then(|name| Server::load(&root, name).ok());
         let mods_json = server_mods_json(server.as_ref());
+        let resourcepacks_json = server_resourcepacks_json(server.as_ref());
         let log_path = server.as_ref().and_then(|server| server.log_path().ok());
         let changed = {
             let this = self.as_ref();
@@ -2379,10 +3016,69 @@ impl qobject::Backend {
             .set_server_mods_json(QString::from(&mods_json));
         self.as_mut()
             .set_server_mod_results_json(QString::from("[]"));
+        self.as_mut()
+            .set_server_resourcepacks_json(QString::from(&resourcepacks_json));
+        self.as_mut()
+            .set_server_resourcepack_results_json(QString::from("[]"));
+        self.as_mut().publish_server_pack_status(server.as_ref());
         if changed {
             self.as_mut().set_server_log_text(QString::from(""));
         }
         self.as_mut().sync_server_console();
+    }
+
+    fn clear_hosted_pack_for(self: Pin<&mut Self>, name: &str, url: &str) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        if let Ok(mut server) = Server::load(&root, name) {
+            let current = server.resource_pack_status().ok().and_then(|s| s.url);
+            let should_clear = if url.is_empty() {
+                server.hosted_resource_pack().is_some()
+            } else {
+                current.as_deref() == Some(url)
+            };
+            if should_clear {
+                let _ = server.clear_resource_pack();
+            }
+        }
+    }
+
+    fn publish_server_pack_status(mut self: Pin<&mut Self>, server: Option<&Server>) {
+        let status = server.and_then(|server| server.resource_pack_status().ok());
+        let (url, sha1, required) = match status {
+            Some(status) => (
+                status.url.unwrap_or_default(),
+                status.sha1.unwrap_or_default(),
+                status.required,
+            ),
+            None => (String::new(), String::new(), false),
+        };
+        self.as_mut()
+            .set_server_resource_pack_url(QString::from(url.as_str()));
+        self.as_mut()
+            .set_server_resource_pack_sha1(QString::from(sha1.as_str()));
+        self.as_mut().set_server_resource_pack_required(required);
+    }
+
+    fn refresh_pack_status_if_selected(mut self: Pin<&mut Self>, server: &str) {
+        let selected = self.as_ref().rust().selected_server_name.clone();
+        if selected.as_deref() == Some(server) {
+            let root = RootPaths::new(self.as_ref().rust().root.clone());
+            let server = Server::load(&root, server).ok();
+            self.as_mut().publish_server_pack_status(server.as_ref());
+        }
+    }
+
+    fn reload_server_resourcepacks(mut self: Pin<&mut Self>) {
+        let root = RootPaths::new(self.as_ref().rust().root.clone());
+        let server = self
+            .as_ref()
+            .rust()
+            .selected_server_name
+            .clone()
+            .and_then(|name| Server::load(&root, &name).ok());
+        let json = server_resourcepacks_json(server.as_ref());
+        self.as_mut()
+            .set_server_resourcepacks_json(QString::from(&json));
     }
 
     fn reload_server_mods(mut self: Pin<&mut Self>) {

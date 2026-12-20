@@ -104,6 +104,9 @@ pub struct HelperState {
     pub network: String,
     pub interface: String,
     pub port: u16,
+    /// Extra TCP port opened on the ZeroTier interface (pack host while sharing).
+    #[serde(default)]
+    pub pack_port: Option<u16>,
     #[serde(default)]
     pub applied: bool,
     #[serde(default)]
@@ -242,6 +245,18 @@ impl NetStatus {
             .iter()
             .find(|network| network.id.eq_ignore_ascii_case(id))
     }
+}
+
+/// IPv4 address of the selected (or first ready) ZeroTier network.
+pub fn zerotier_ipv4(selected: Option<&str>) -> Option<String> {
+    let status = fetch_status();
+    let network = selected
+        .and_then(|id| status.selected(Some(id)))
+        .filter(|network| network.is_ready())
+        .or_else(|| status.networks.iter().find(|network| network.is_ready()))?;
+    network
+        .primary_address()
+        .filter(|address| !address.contains(':'))
 }
 
 /// Find an executable by PATH and common system directories.

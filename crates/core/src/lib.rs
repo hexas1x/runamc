@@ -7,6 +7,7 @@ pub mod assets;
 pub mod auth;
 pub mod command;
 pub mod config;
+pub mod content;
 pub mod download;
 pub mod http;
 pub mod i18n;
@@ -19,6 +20,7 @@ pub mod loader;
 pub mod meta;
 pub mod mods;
 pub mod net;
+pub mod packhost;
 pub mod paths;
 pub mod server;
 

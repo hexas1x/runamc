@@ -11,6 +11,7 @@ Item {
     property string subtitle: ""
     property string confirmText: ""
     property string cancelText: qsTr("Cancel")
+    property bool confirmEnabled: true
     property bool danger: false
     property bool opened: false
     property int dialogWidth: 470
@@ -168,6 +169,7 @@ Item {
                         variant: root.danger ? "danger" : "primary"
                         text: root.confirmText
                         visible: root.confirmText !== ""
+                        enabled: root.confirmEnabled
                         onClicked: root.accepted()
                     }
                 }

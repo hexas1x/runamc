@@ -5,16 +5,20 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use runa_core::config::Config;
+use runa_core::content::{self, ContentHit, ContentKind};
 use runa_core::http;
 use runa_core::i18n::{tf, tr};
 use runa_core::instance::Instance;
 use runa_core::launcher::{LaunchSettings, Launcher, VersionInfo};
 use runa_core::mods::{self, ModHit};
 use runa_core::net::{self, HelperReport, HelperResponse, NetStatus};
+use runa_core::packhost::PackHost;
 use runa_core::paths::RootPaths;
 use runa_core::server::{self, Server, DEFAULT_STOP_TIMEOUT};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 
 pub enum Event {
     Status(String),
@@ -32,8 +36,17 @@ pub enum Event {
     },
     Exited(i32),
     Error(String),
-    ModResults(Vec<ModHit>),
-    ModsChanged,
+    ContentResults {
+        kind: ContentKind,
+        hits: Vec<ContentHit>,
+    },
+    ContentSearching {
+        kind: ContentKind,
+        busy: bool,
+    },
+    ContentChanged {
+        kind: ContentKind,
+    },
     Versions(Vec<VersionInfo>),
     NetStatus(Box<NetStatusPayload>),
     NetAction {
@@ -59,6 +72,26 @@ pub enum Event {
     ServerModsBusy(bool),
     ServerModResults(Vec<ModHit>),
     ServerModsChanged,
+    ServerResourcePacksBusy(bool),
+    ServerResourcePackResults(Vec<ContentHit>),
+    ServerResourcePacksChanged,
+    ServerPackHostBusy {
+        generation: u64,
+        busy: bool,
+    },
+    ServerPackHostStarted {
+        generation: u64,
+        server: String,
+        file: String,
+        url: String,
+    },
+    ServerPackHostStopped {
+        generation: u64,
+        server: String,
+    },
+    ServerPackHostInvalidate {
+        server: String,
+    },
 }
 
 pub struct NetStatusPayload {
@@ -174,88 +207,140 @@ pub fn run(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, request: Ru
     });
 }
 
-pub fn search_mods(
+pub fn search_content(
     rt: &Handle,
     root: RootPaths,
     tx: UnboundedSender<Event>,
     build: String,
+    kind: ContentKind,
     query: String,
 ) {
     rt.spawn(async move {
-        let client = match http::client() {
-            Ok(client) => client,
-            Err(error) => return fail(&tx, error),
-        };
-        let instance = match Instance::load(&root, &build) {
-            Ok(instance) => instance,
-            Err(error) => return fail(&tx, error),
-        };
-        match mods::search(&client, &query, &instance.version, instance.loader, 100).await {
-            Ok(hits) => {
-                let _ = tx.send(Event::ModResults(hits));
-            }
-            Err(error) => fail(&tx, error),
+        let result = async {
+            let client = http::client()?;
+            let instance = Instance::load(&root, &build)?;
+            content::search(
+                kind,
+                &client,
+                &query,
+                &instance.version,
+                instance.loader,
+                100,
+            )
+            .await
         }
+        .await;
+        match result {
+            Ok(hits) => {
+                let _ = tx.send(Event::ContentResults { kind, hits });
+            }
+            Err(error) => {
+                let _ = tx.send(Event::Error(format!("{error:#}")));
+            }
+        }
+        let _ = tx.send(Event::ContentSearching { kind, busy: false });
     });
 }
 
-pub fn install_mods(
+fn install_prepare_message(kind: ContentKind, count: usize) -> String {
+    match kind {
+        ContentKind::Mod => tf("Preparing to install mods ({0})…", &[&count]),
+        ContentKind::ResourcePack => tf("Preparing to install resource packs ({0})…", &[&count]),
+        ContentKind::Shader => tf("Preparing to install shader packs ({0})…", &[&count]),
+    }
+}
+
+fn download_message(kind: ContentKind, slug: &str, index: usize, total: usize) -> String {
+    match kind {
+        ContentKind::Mod => tf("Downloading mod {0} ({1}/{2})…", &[&slug, &index, &total]),
+        ContentKind::ResourcePack => tf(
+            "Downloading resource pack {0} ({1}/{2})…",
+            &[&slug, &index, &total],
+        ),
+        ContentKind::Shader => tf(
+            "Downloading shader pack {0} ({1}/{2})…",
+            &[&slug, &index, &total],
+        ),
+    }
+}
+
+fn installed_message(kind: ContentKind, count: usize) -> String {
+    match kind {
+        ContentKind::Mod => tf("Mods installed: {0}", &[&count]),
+        ContentKind::ResourcePack => tf("Resource packs installed: {0}", &[&count]),
+        ContentKind::Shader => tf("Shader packs installed: {0}", &[&count]),
+    }
+}
+
+pub fn install_content(
     rt: &Handle,
     root: RootPaths,
     tx: UnboundedSender<Event>,
     build: String,
+    kind: ContentKind,
     slugs: Vec<String>,
 ) {
     rt.spawn(async move {
         let _ = tx.send(Event::Busy(true));
-        let _ = tx.send(Event::Status(tf(
-            "Preparing to install mods ({0})…",
-            &[&slugs.len()],
-        )));
-
-        let client = match http::client() {
-            Ok(client) => client,
-            Err(error) => return fail(&tx, error),
-        };
-        let instance = match Instance::load(&root, &build) {
-            Ok(instance) => instance,
-            Err(error) => return fail(&tx, error),
-        };
-
         let total = slugs.len();
-        let mut installed = 0usize;
-        let mut failures = Vec::new();
-        for (index, slug) in slugs.iter().enumerate() {
-            let _ = tx.send(Event::Status(tf(
-                "Downloading mod {0} ({1}/{2})…",
-                &[&slug, &(index + 1), &total],
-            )));
-            let _ = tx.send(Event::Progress {
-                done: index,
-                total,
-                label: slug.clone(),
-            });
-            match mods::install(&client, &root, &instance, slug).await {
-                Ok(_) => installed += 1,
-                Err(error) => failures.push(format!("{slug}: {error:#}")),
-            }
-        }
+        let _ = tx.send(Event::Status(install_prepare_message(kind, total)));
 
-        if installed > 0 {
-            let _ = tx.send(Event::ModsChanged);
+        let result = async {
+            let client = http::client()?;
+            let instance = Instance::load(&root, &build)?;
+            let dir = instance.dir(&root).join(kind.folder());
+            let mut installed = 0usize;
+            let mut failures = Vec::new();
+            for (index, slug) in slugs.iter().enumerate() {
+                let _ = tx.send(Event::Status(download_message(
+                    kind,
+                    slug,
+                    index + 1,
+                    total,
+                )));
+                let _ = tx.send(Event::Progress {
+                    done: index,
+                    total,
+                    label: slug.clone(),
+                });
+                match content::install(
+                    kind,
+                    &client,
+                    &instance.version,
+                    instance.loader,
+                    &dir,
+                    slug,
+                )
+                .await
+                {
+                    Ok(_) => installed += 1,
+                    Err(error) => failures.push(format!("{slug}: {error:#}")),
+                }
+            }
+            Ok::<_, anyhow::Error>((installed, failures))
         }
-        let _ = tx.send(Event::Progress {
-            done: total,
-            total,
-            label: String::new(),
-        });
-        if failures.is_empty() {
-            let _ = tx.send(Event::Status(tf("Mods installed: {0}", &[&installed])));
-        } else {
-            let _ = tx.send(Event::Status(tf(
-                "Installed: {0}, errors: {1} — {2}",
-                &[&installed, &failures.len(), &failures.join("; ")],
-            )));
+        .await;
+
+        match result {
+            Ok((installed, failures)) => {
+                if installed > 0 {
+                    let _ = tx.send(Event::ContentChanged { kind });
+                }
+                let _ = tx.send(Event::Progress {
+                    done: total,
+                    total,
+                    label: String::new(),
+                });
+                if failures.is_empty() {
+                    let _ = tx.send(Event::Status(installed_message(kind, installed)));
+                } else {
+                    let _ = tx.send(Event::Status(tf(
+                        "Installed: {0}, errors: {1} — {2}",
+                        &[&installed, &failures.len(), &failures.join("; ")],
+                    )));
+                }
+            }
+            Err(error) => fail(&tx, error),
         }
         let _ = tx.send(Event::Busy(false));
     });
@@ -482,6 +567,13 @@ pub fn start_server(
                     server.save()?;
                 }
             }
+            if server.reconcile_hosted_resource_pack()?.is_some() {
+                let _ = tx.send(Event::ServersChanged);
+                let _ = tx.send(Event::ServerMessage(tf(
+                    "Resource pack disabled on server {0}: its local host is not running",
+                    &[&name],
+                )));
+            }
             if !server.eula_accepted()? {
                 anyhow::bail!(
                     "{}",
@@ -490,10 +582,22 @@ pub fn start_server(
             }
             if use_net {
                 let server_for_net = server.clone();
-                tokio::task::spawn_blocking(move || {
+                let prepared = tokio::task::spawn_blocking(move || {
                     server::prepare_server_network(&server_for_net, None, None)
                 })
-                .await??;
+                .await?;
+                if let Err(error) = prepared {
+                    let still_hosted = Server::load(&root, &name)
+                        .ok()
+                        .and_then(|loaded| loaded.resource_pack_host)
+                        .is_some();
+                    if !still_hosted {
+                        let _ = tx.send(Event::ServerPackHostInvalidate {
+                            server: name.clone(),
+                        });
+                    }
+                    return Err(error);
+                }
                 let _ = tx.send(Event::NetRefresh);
             }
             let client = http::client()?;
@@ -530,6 +634,51 @@ pub fn start_server(
             let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
             server_busy(&tx, &name, false, String::new());
         }
+    });
+}
+
+/// Delete every world folder of a server so the next start generates a fresh map.
+pub fn wipe_server(rt: &Handle, root: RootPaths, tx: UnboundedSender<Event>, name: String) {
+    rt.spawn(async move {
+        server_busy(
+            &tx,
+            &name,
+            true,
+            tf("Wiping worlds of server {0}…", &[&name]),
+        );
+        let result: anyhow::Result<runa_core::server::WipeResult> = async {
+            let root_for_task = root.clone();
+            let name_for_task = name.clone();
+            tokio::task::spawn_blocking(move || {
+                let server = Server::load(&root_for_task, &name_for_task)?;
+                server.wipe_worlds()
+            })
+            .await?
+        }
+        .await;
+        let _ = tx.send(Event::ServersChanged);
+        match result {
+            Ok(wipe) if wipe.removed.is_empty() => {
+                let _ = tx.send(Event::ServerMessage(tf(
+                    "No worlds found to wipe on server {0}",
+                    &[&name],
+                )));
+            }
+            Ok(wipe) => {
+                let _ = tx.send(Event::ServerMessage(tf(
+                    "Wiped worlds of server {0}: {1} folder(s), freed {2}",
+                    &[
+                        &name,
+                        &wipe.removed.len(),
+                        &runa_core::server::format_bytes(wipe.freed_bytes),
+                    ],
+                )));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        server_busy(&tx, &name, false, String::new());
     });
 }
 
@@ -579,10 +728,13 @@ pub fn server_net(
             tr("Preparing network and nftables rules…").to_string(),
         );
         let busy_name = name.clone();
+        let is_prepare = matches!(&request, ServerNetRequest::Prepare { .. });
+        let root_for_net = root.clone();
+        let name_for_net = name.clone();
         let result: anyhow::Result<HelperResponse> =
             tokio::task::spawn_blocking(move || match request {
                 ServerNetRequest::Prepare { network, port } => {
-                    let server = Server::load(&root, &name)?;
+                    let server = Server::load(&root_for_net, &name_for_net)?;
                     server::prepare_server_network(&server, network, port)
                 }
                 ServerNetRequest::Remove => server::unprepare_server_network(),
@@ -598,6 +750,17 @@ pub fn server_net(
                 let _ = tx.send(Event::NetAction { text });
             }
             Err(error) => {
+                if is_prepare {
+                    let still_hosted = Server::load(&root, &busy_name)
+                        .ok()
+                        .and_then(|loaded| loaded.resource_pack_host)
+                        .is_some();
+                    if !still_hosted {
+                        let _ = tx.send(Event::ServerPackHostInvalidate {
+                            server: busy_name.clone(),
+                        });
+                    }
+                }
                 let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
             }
         }
@@ -690,4 +853,231 @@ pub fn install_server_mods(
         }
         server_busy(&tx, &name, false, String::new());
     });
+}
+
+pub fn search_server_resource_packs(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    query: String,
+) {
+    rt.spawn(async move {
+        let _ = tx.send(Event::ServerResourcePacksBusy(true));
+        let result = async {
+            let client = http::client()?;
+            let server = Server::load(&root, &name)?;
+            content::search(
+                ContentKind::ResourcePack,
+                &client,
+                &query,
+                &server.version,
+                server.loader,
+                100,
+            )
+            .await
+        }
+        .await;
+        match result {
+            Ok(hits) => {
+                let _ = tx.send(Event::ServerResourcePackResults(hits));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        let _ = tx.send(Event::ServerResourcePacksBusy(false));
+    });
+}
+
+pub fn install_server_resource_packs(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    name: String,
+    slugs: Vec<String>,
+) {
+    rt.spawn(async move {
+        let total = slugs.len();
+        server_busy(
+            &tx,
+            &name,
+            true,
+            tf("Installing resource packs ({0})…", &[&total]),
+        );
+        let result = async {
+            let client = http::client()?;
+            let server = Server::load(&root, &name)?;
+            let dir = server.resourcepacks_dir()?;
+            let mut installed = 0usize;
+            let mut failures = Vec::new();
+            for (index, slug) in slugs.iter().enumerate() {
+                server_busy(
+                    &tx,
+                    &name,
+                    true,
+                    tf(
+                        "Downloading resource pack {0} ({1}/{2})…",
+                        &[&slug, &(index + 1), &total],
+                    ),
+                );
+                match content::install(
+                    ContentKind::ResourcePack,
+                    &client,
+                    &server.version,
+                    server.loader,
+                    &dir,
+                    slug,
+                )
+                .await
+                {
+                    Ok(_) => installed += 1,
+                    Err(error) => failures.push(format!("{slug}: {error:#}")),
+                }
+            }
+            Ok::<_, anyhow::Error>((installed, failures))
+        }
+        .await;
+        match result {
+            Ok((installed, failures)) => {
+                if installed > 0 {
+                    let _ = tx.send(Event::ServerResourcePacksChanged);
+                }
+                let text = if failures.is_empty() {
+                    tf("Server resource packs installed: {0}", &[&installed])
+                } else {
+                    tf(
+                        "Installed: {0}, errors: {1} — {2}",
+                        &[&installed, &failures.len(), &failures.join("; ")],
+                    )
+                };
+                let _ = tx.send(Event::ServerMessage(text));
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+            }
+        }
+        server_busy(&tx, &name, false, String::new());
+    });
+}
+
+/// Serve one local server resource pack over HTTP and advertise it until
+/// `stop` fires or the sender is dropped.
+pub fn start_server_pack_host(
+    rt: &Handle,
+    root: RootPaths,
+    tx: UnboundedSender<Event>,
+    generation: u64,
+    name: String,
+    file: String,
+    require: bool,
+    firewall_applied: bool,
+    stop: oneshot::Receiver<()>,
+) {
+    rt.spawn(async move {
+        let _ = tx.send(Event::ServerPackHostBusy {
+            generation,
+            busy: true,
+        });
+        let stop = stop;
+        let result = async {
+            let mut server = Server::load(&root, &name)?;
+            let dir = server.resourcepacks_dir()?;
+            if file.contains('/') || file.contains('\\') || file.contains("..") {
+                anyhow::bail!("{}", tf("invalid resource pack file name: {0}", &[&file]));
+            }
+            let path = dir.join(&file);
+            if !path.is_file() {
+                anyhow::bail!(
+                    "{}",
+                    tf(
+                        "resource pack not found in {0}: {1}",
+                        &[&dir.display().to_string(), &file]
+                    )
+                );
+            }
+            let config = Config::load();
+            let host = runa_core::packhost::default_host(config.zerotier_network.as_deref());
+            let host_handle = PackHost::start(path, host, 0).await?;
+            if firewall_applied {
+                let port = host_handle.addr.port();
+                let opened =
+                    tokio::task::spawn_blocking(move || set_pack_host_port(Some(port))).await;
+                let error = match opened {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(format!("{error:#}")),
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(error) = error {
+                    host_handle.stop();
+                    anyhow::bail!(
+                        "{}",
+                        tf(
+                            "Resource pack was not offered: the firewall port could not be opened: {0}",
+                            &[&error]
+                        )
+                    );
+                }
+            }
+            let status = match server.set_hosted_resource_pack(&file, &host_handle.url, require) {
+                Ok(status) => status,
+                Err(error) => {
+                    if firewall_applied {
+                        let _ = tokio::task::spawn_blocking(|| set_pack_host_port(None)).await;
+                    }
+                    host_handle.stop();
+                    return Err(error);
+                }
+            };
+            Ok::<_, anyhow::Error>((server, host_handle, status.url.unwrap_or_default()))
+        }
+        .await;
+        match result {
+            Ok((mut server, host_handle, url)) => {
+                let _ = tx.send(Event::ServerPackHostStarted {
+                    generation,
+                    server: name.clone(),
+                    file,
+                    url: url.clone(),
+                });
+                let _ = tx.send(Event::ServerPackHostBusy {
+                    generation,
+                    busy: false,
+                });
+                let _ = stop.await;
+                if server.resource_pack_status().ok().and_then(|s| s.url).as_deref()
+                    == Some(url.as_str())
+                {
+                    let _ = server.clear_resource_pack();
+                }
+                host_handle.stop();
+                if firewall_applied {
+                    let _ = tokio::task::spawn_blocking(|| set_pack_host_port(None)).await;
+                }
+                let _ = tx.send(Event::ServerPackHostStopped {
+                    generation,
+                    server: name,
+                });
+            }
+            Err(error) => {
+                let _ = tx.send(Event::ServerMessage(format!("{error:#}")));
+                let _ = tx.send(Event::ServerPackHostBusy {
+                    generation,
+                    busy: false,
+                });
+                let _ = tx.send(Event::ServerPackHostStopped {
+                    generation,
+                    server: name,
+                });
+            }
+        }
+    });
+}
+
+fn set_pack_host_port(port: Option<u16>) -> anyhow::Result<()> {
+    let value = port
+        .map(|port| port.to_string())
+        .unwrap_or_else(|| "0".to_string());
+    net::invoke_net_helper(&["pack-port", "--port", &value])?;
+    Ok(())
 }

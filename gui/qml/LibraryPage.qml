@@ -155,10 +155,10 @@ Item {
                 RButton {
                     variant: "secondary"
                     size: "sm"
-                    icon: "box"
-                    text: qsTr("Mods")
+                    icon: "layers"
+                    text: qsTr("Content")
                     enabled: root.hasSelection
-                    onClicked: app.showPage("mods")
+                    onClicked: app.showPage("content")
                 }
                 RIconButton {
                     icon: "folder"

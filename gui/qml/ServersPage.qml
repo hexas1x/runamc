@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import Runa 1.0
 
 // Dedicated local servers: list, lifecycle, live console, mods, network rules.
@@ -13,10 +14,22 @@ Item {
     property int modelRev: 0
     property string modQuery: ""
     property string localModPath: ""
+    property string selectedPackFile: ""
+    readonly property bool packHostActive: root.api
+        ? (root.api.serverResourcePackHostUrl !== ""
+           && root.api.serverResourcePackHostServer === root.api.selectedServer)
+        : false
+    readonly property bool packHostPending: root.api
+        ? (root.api.serverResourcePackHostBusy
+           && root.api.serverResourcePackHostServer === root.api.selectedServer
+           && root.api.serverResourcePackHostUrl === "")
+        : false
 
     ListModel { id: serversModel }
     ListModel { id: serverModsModel }
     ListModel { id: serverModResultsModel }
+    ListModel { id: serverResourcePacksModel }
+    ListModel { id: serverResourcePackResultsModel }
 
     readonly property var selected: root.api ? root.findServer(root.api.selectedServer) : null
     readonly property var sel: root.selected ? root.selected : ({
@@ -24,7 +37,7 @@ Item {
         loaderVersion: "", port: 25565, memoryMb: 2048, folder: "", mods: "", log: "",
         eulaAccepted: false, installed: false, running: false, pid: 0, stalePid: false,
         firewallApplied: false, firewallPortMatches: false, firewallPort: 0,
-        firewallNetwork: "", networkSelected: ""
+        firewallNetwork: "", networkSelected: "", worldsJson: "[]"
     })
     readonly property bool hasServers: serversModel.count > 0
     readonly property bool hasSelection: root.api ? root.api.selectedServer !== "" && root.selected !== null : false
@@ -47,6 +60,15 @@ Item {
     function notify(message, critical) {
         if (app && typeof app.toast === "function")
             app.toast(message, critical === true);
+    }
+
+    function copyPackUrl(text) {
+        if (!text)
+            return;
+        packClipboard.text = text;
+        packClipboard.selectAll();
+        packClipboard.copy();
+        root.notify(qsTr("Copied: %1").arg(text));
     }
 
     function findServer(name) {
@@ -85,7 +107,8 @@ Item {
                     firewallPortMatches: row.firewallPortMatches === true,
                     firewallPort: row.firewallPort || 0,
                     firewallNetwork: String(row.firewallNetwork || ""),
-                    networkSelected: String(row.networkSelected || "")
+                    networkSelected: String(row.networkSelected || ""),
+                    worldsJson: JSON.stringify(Array.isArray(row.worlds) ? row.worlds : [])
                 });
             }
         } catch (error) {
@@ -124,11 +147,42 @@ Item {
         }
     }
 
+    function reloadServerResourcePacks() {
+        serverResourcePacksModel.clear();
+        try {
+            var rows = JSON.parse(root.api ? (root.api.serverResourcePacksJson || "[]") : "[]");
+            for (var i = 0; i < rows.length; ++i)
+                serverResourcePacksModel.append({ fileName: String(rows[i]) });
+        } catch (error) {
+            console.warn("bad server resource packs json", error);
+        }
+    }
+
+    function reloadServerResourcePackResults() {
+        serverResourcePackResultsModel.clear();
+        try {
+            var rows = JSON.parse(root.api ? (root.api.serverResourcePackResultsJson || "[]") : "[]");
+            for (var i = 0; i < rows.length; ++i) {
+                var row = rows[i] || {};
+                serverResourcePackResultsModel.append({
+                    slug: String(row.slug || ""),
+                    title: String(row.title || row.slug || ""),
+                    description: String(row.description || ""),
+                    downloads: row.downloads || 0,
+                    downloadsLabel: root.fmtDownloads(row.downloads || 0)
+                });
+            }
+        } catch (error) {
+            console.warn("bad server resource pack results json", error);
+        }
+    }
+
     function fmtDownloads(count) {
+        count = Number(count) || 0;
         if (count >= 1000000)
-            return (count / 1000000).toFixed(1) + "M";
+            return String(Number((count / 1000000).toFixed(1))) + "M";
         if (count >= 1000)
-            return (count / 1000).toFixed(1) + "k";
+            return String(Number((count / 1000).toFixed(1))) + "K";
         return String(count);
     }
 
@@ -169,6 +223,24 @@ Item {
         removeDialog.open();
     }
 
+    function openWipe() {
+        if (!root.hasSelection)
+            return;
+        wipeConfirm.checked = false;
+        wipeDialog.open();
+    }
+
+    function wipeFromDialog() {
+        if (!root.api || root.api.selectedServer === "")
+            return;
+        if (!wipeConfirm.checked) {
+            root.notify(qsTr("Confirm that the worlds will be permanently deleted"), true);
+            return;
+        }
+        root.api.wipeServer(root.api.selectedServer);
+        wipeDialog.close();
+    }
+
     function openMods() {
         if (!root.hasSelection)
             return;
@@ -184,6 +256,71 @@ Item {
         netNetwork.text = "";
         netPort.text = "";
         netDialog.open();
+    }
+
+    function openResourcePacks() {
+        if (!root.hasSelection)
+            return;
+        packSearch.text = "";
+        selectedPackFile = "";
+        packOfferDialog.close();
+        resourcePacksDialog.open();
+        root.api.refreshServerResourcePacks(root.api.selectedServer);
+    }
+
+    function openResourcePackOffer(file) {
+        var chosen = file || "";
+        if (chosen === "" && serverResourcePacksModel.count > 0)
+            chosen = serverResourcePacksModel.get(0).fileName;
+        root.selectedPackFile = chosen;
+        offerMode.currentIndex = 1;
+        if (root.api) {
+            offerUrl.text = root.api.serverResourcePackUrl || "";
+            offerRequire.checked = root.api.serverResourcePackRequired === true;
+        }
+        packOfferDialog.open();
+    }
+
+    function runPackSearch() {
+        if (!root.api || !root.hasSelection)
+            return;
+        var query = packSearch.text.trim();
+        if (query === "") {
+            root.notify(qsTr("Enter a search query"), true);
+            return;
+        }
+        root.api.searchServerResourcePacks(root.api.selectedServer, query);
+    }
+
+    function installServerPack(slug) {
+        if (!root.api || !root.hasSelection || slug === "")
+            return;
+        root.api.installServerResourcePacks(root.api.selectedServer, JSON.stringify([slug]));
+    }
+
+    function removeServerPack(fileName) {
+        if (!root.api || !root.hasSelection)
+            return;
+        root.api.removeServerResourcePackFile(root.api.selectedServer, fileName);
+    }
+
+    function submitPackOffer() {
+        if (!root.api || !root.hasSelection || root.selectedPackFile === "") {
+            root.notify(qsTr("Choose a .zip from the server library first"), true);
+            return;
+        }
+        var url = offerUrl.text.trim();
+        if (url === "") {
+            root.notify(qsTr("Enter a public http(s) URL for the resource pack"), true);
+            return;
+        }
+        if (url.indexOf("http://") !== 0 && url.indexOf("https://") !== 0) {
+            root.notify(qsTr("The URL must start with http:// or https://"), true);
+            return;
+        }
+        root.api.useServerResourcePack(root.api.selectedServer, root.selectedPackFile,
+                                       url, offerRequire.checked);
+        packOfferDialog.close();
     }
 
     function openStart() {
@@ -325,10 +462,21 @@ Item {
     }
 
     Connections {
+        target: root.app
+        function onVersionChoicesChanged() {
+            if (createVersion.currentIndex < 0
+                    && root.app && root.app.versionChoices.length > 0)
+                createVersion.currentIndex = 0;
+        }
+    }
+
+    Connections {
         target: root.api
         function onServersJsonChanged() { root.reloadServers(); }
         function onServerModsJsonChanged() { root.reloadServerMods(); }
         function onServerModResultsJsonChanged() { root.reloadServerModResults(); }
+        function onServerResourcePacksJsonChanged() { root.reloadServerResourcePacks(); }
+        function onServerResourcePackResultsJsonChanged() { root.reloadServerResourcePackResults(); }
         function onSelectedServerChanged() {
             detailIn.restart();
         }
@@ -341,6 +489,8 @@ Item {
         root.reloadServers();
         root.reloadServerMods();
         root.reloadServerModResults();
+        root.reloadServerResourcePacks();
+        root.reloadServerResourcePackResults();
         if (root.api)
             root.api.refreshServers();
     }
@@ -386,11 +536,6 @@ Item {
                         small: true
                         Layout.alignment: Qt.AlignVCenter
                     }
-                }
-                Text {
-                    text: qsTr("Dedicated Minecraft servers with live console, mods and ZeroTier networking")
-                    color: Theme.muted
-                    font.pixelSize: Theme.fontSm
                 }
             }
 
@@ -532,15 +677,6 @@ Item {
                     color: Theme.text
                     font.pixelSize: Theme.fontXl
                     font.weight: Font.DemiBold
-                }
-                Text {
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Create a new server with automatic Java and files, or import an existing server folder.")
-                    color: Theme.muted
-                    font.pixelSize: Theme.fontSm
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
                 }
                 RowLayout {
                     Layout.alignment: Qt.AlignHCenter
@@ -989,6 +1125,30 @@ Item {
                                         }
                                     }
                                 }
+
+                                Rectangle {
+                                    visible: root.api ? root.api.serverResourcePackUrl !== "" : false
+                                    height: 26
+                                    radius: 8
+                                    width: chipPackRow.implicitWidth + 20
+                                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.1)
+                                    border.width: 1
+                                    border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.3)
+                                    Row {
+                                        id: chipPackRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        RIcon { name: "image"; size: 12; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
+                                        Text {
+                                            text: root.api && root.api.serverResourcePackRequired
+                                                ? qsTr("Resource pack offered · required")
+                                                : qsTr("Resource pack offered")
+                                            color: Theme.accent
+                                            font.pixelSize: Theme.fontXs
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                    }
+                                }
                             }
 
                             // Action row
@@ -1029,6 +1189,12 @@ Item {
                                     onClicked: root.openMods()
                                 }
                                 RButton {
+                                    variant: "tonal"
+                                    icon: "image"
+                                    text: qsTr("Resource packs")
+                                    onClicked: root.openResourcePacks()
+                                }
+                                RButton {
                                     variant: "outline"
                                     icon: "shield"
                                     text: qsTr("Network")
@@ -1047,6 +1213,14 @@ Item {
                                     icon: "check"
                                     text: qsTr("Accept EULA")
                                     onClicked: root.api.acceptServerEula(root.api.selectedServer)
+                                }
+                                RButton {
+                                    variant: "tonal"
+                                    accentColor: Theme.warning
+                                    icon: "wipe"
+                                    text: qsTr("Wipe world")
+                                    enabled: root.api ? !root.api.serverBusy && !root.selectedRunning : false
+                                    onClicked: root.openWipe()
                                 }
                                 RButton {
                                     variant: "ghost"
@@ -1242,7 +1416,6 @@ Item {
         id: createDialog
         icon: "plus"
         title: qsTr("New server")
-        subtitle: qsTr("A dedicated Minecraft server folder will be created automatically")
         confirmText: qsTr("Create")
         dialogWidth: 540
 
@@ -1293,6 +1466,7 @@ Item {
                         id: createLoader
                         width: parent.width
                         options: ["Vanilla", "NeoForge"]
+                        onActivated: function (index) { currentIndex = index; }
                     }
                 }
             }
@@ -1355,7 +1529,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: qsTr("Writes eula=true into the server folder; required to start")
+                            text: qsTr("Required to start")
                             color: Theme.dim
                             font.pixelSize: Theme.fontXs
                             wrapMode: Text.WordWrap
@@ -1377,11 +1551,6 @@ Item {
                         font.pixelSize: Theme.fontMd
                         font.weight: Font.Medium
                     }
-                    Text {
-                        text: qsTr("Downloads Java runtime, server jar or NeoForge in the background")
-                        color: Theme.dim
-                        font.pixelSize: Theme.fontXs
-                    }
                 }
             }
         }
@@ -1393,7 +1562,6 @@ Item {
         id: importDialog
         icon: "folder"
         title: qsTr("Import server")
-        subtitle: qsTr("Attach an existing server folder without overwriting its files")
         confirmText: qsTr("Import")
         dialogWidth: 540
 
@@ -1428,6 +1596,7 @@ Item {
                     Layout.preferredWidth: 250
                     options: [qsTr("Auto"), "Vanilla", "NeoForge"]
                     currentIndex: 0
+                    onActivated: function (index) { currentIndex = index; }
                 }
             }
 
@@ -1456,13 +1625,6 @@ Item {
                 }
             }
 
-            Text {
-                width: parent.width
-                text: qsTr("Empty fields are detected from the folder: server.properties, NeoForge libraries and version files.")
-                color: Theme.dim
-                font.pixelSize: Theme.fontXs
-                wrapMode: Text.WordWrap
-            }
         }
 
         onAccepted: root.importFromDialog()
@@ -1472,7 +1634,6 @@ Item {
         id: removeDialog
         icon: "trash"
         title: qsTr("Remove server?")
-        subtitle: qsTr("Choose whether the server files should stay on disk")
         confirmText: qsTr("Remove")
         danger: true
         dialogWidth: 470
@@ -1544,10 +1705,147 @@ Item {
     }
 
     RDialog {
+        id: wipeDialog
+        icon: "wipe"
+        title: qsTr("Wipe server worlds?")
+        confirmText: qsTr("Wipe")
+        confirmEnabled: wipeConfirm.checked
+        danger: true
+        dialogWidth: 520
+
+        Column {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                width: parent.width
+                text: root.sel.srvName || ""
+                color: Theme.text
+                font.pixelSize: Theme.fontLg
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width
+                text: qsTr("The worlds and all player progress will be permanently deleted. Mods, configs and server files stay in place; a new map will be generated on the next start.")
+                color: Theme.muted
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.WordWrap
+            }
+
+            Rectangle {
+                width: parent.width
+                height: worldsColumn.implicitHeight + 24
+                radius: Theme.radiusMd
+                color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.08)
+                border.width: 1
+                border.color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.3)
+                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                ColumnLayout {
+                    id: worldsColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 12
+                    spacing: 8
+                    Text {
+                        text: qsTr("Worlds to delete")
+                        color: Theme.danger
+                        font.pixelSize: Theme.fontXs
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.5
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: wipeWorldsRepeater.count > 0
+                        Repeater {
+                            id: wipeWorldsRepeater
+                            model: {
+                                try {
+                                    return JSON.parse(root.sel.worldsJson || "[]");
+                                } catch (error) {
+                                    return [];
+                                }
+                            }
+                            Rectangle {
+                                width: worldLabel.implicitWidth + 18
+                                height: 24
+                                radius: 8
+                                color: Theme.surfaceAlt
+                                border.width: 1
+                                border.color: Theme.border
+                                Text {
+                                    id: worldLabel
+                                    anchors.centerIn: parent
+                                    text: modelData
+                                    color: Theme.text
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: wipeWorldsRepeater.count === 0
+                        text: qsTr("No worlds found yet — the first start will generate a new map.")
+                        color: Theme.muted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: wipeConfirmRow.implicitHeight + 22
+                radius: Theme.radiusMd
+                color: wipeConfirm.checked
+                    ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.1)
+                    : Theme.surfaceAlt
+                border.width: 1
+                border.color: wipeConfirm.checked
+                    ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.4)
+                    : Theme.border
+                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                RowLayout {
+                    id: wipeConfirmRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 12
+                    spacing: 12
+                    RSwitch { id: wipeConfirm; accentColor: Theme.danger }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("I understand the worlds will be permanently deleted")
+                            color: Theme.text
+                            font.pixelSize: Theme.fontMd
+                            font.weight: Font.Medium
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("This cannot be undone.")
+                            color: Theme.dim
+                            font.pixelSize: Theme.fontXs
+                        }
+                    }
+                }
+            }
+        }
+
+        onAccepted: root.wipeFromDialog()
+    }
+
+    RDialog {
         id: startDialog
         icon: "play"
         title: qsTr("Start server")
-        subtitle: root.sel.srvName || ""
         confirmText: qsTr("Start")
         dialogWidth: 470
 
@@ -1615,13 +1913,6 @@ Item {
                 }
             }
 
-            Text {
-                width: parent.width
-                text: qsTr("If files are missing, Runa downloads Java and the server automatically. Output is streamed into the live console.")
-                color: Theme.dim
-                font.pixelSize: Theme.fontXs
-                wrapMode: Text.WordWrap
-            }
         }
 
         onAccepted: root.startFromDialog()
@@ -1631,7 +1922,6 @@ Item {
         id: modsDialog
         icon: "box"
         title: qsTr("Server mods")
-        subtitle: root.sel.srvName || ""
         confirmText: ""
         cancelText: qsTr("Close")
         dialogWidth: 780
@@ -1649,7 +1939,7 @@ Item {
                     id: modSearch
                     Layout.fillWidth: true
                     icon: "search"
-                    placeholder: qsTr("Search Modrinth mods for Minecraft %1").arg(root.sel.version || "")
+                    placeholder: qsTr("Search mods on Modrinth")
                     onAccepted: root.runModSearch()
                 }
                 RButton {
@@ -1659,10 +1949,6 @@ Item {
                     loading: root.api ? root.api.serverModsBusy : false
                     enabled: root.api ? !root.api.serverModsBusy && !root.selectedVanilla : false
                     onClicked: root.runModSearch()
-                }
-                RSpinner {
-                    size: 16
-                    visible: root.api ? root.api.serverModsBusy : false
                 }
             }
 
@@ -1683,7 +1969,7 @@ Item {
                     RIcon { name: "alert"; size: 15; color: Theme.warning }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("This is a vanilla server: mods need NeoForge. You can still manage local .jar files.")
+                        text: qsTr("Vanilla servers do not load mods — choose NeoForge")
                         color: Theme.warning
                         font.pixelSize: Theme.fontSm
                         elide: Text.ElideRight
@@ -1702,22 +1988,6 @@ Item {
                     Layout.fillHeight: true
                     Layout.minimumWidth: 220
                     spacing: 6
-
-                    RowLayout {
-                        spacing: 8
-                        Text {
-                            text: qsTr("Modrinth")
-                            color: Theme.dim
-                            font.pixelSize: Theme.fontXs
-                            font.weight: Font.DemiBold
-                            font.letterSpacing: 0.7
-                        }
-                        Item { Layout.fillWidth: true }
-                        RSpinner {
-                            size: 12
-                            visible: root.api ? root.api.serverModsBusy : false
-                        }
-                    }
 
                     Rectangle {
                         Layout.fillWidth: true
@@ -1808,27 +2078,13 @@ Item {
                             }
                         }
 
-                        ColumnLayout {
+                        RIcon {
                             id: modResultsEmpty
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 28
+                            anchors.centerIn: parent
                             visible: serverModResultsModel.count === 0 && !(root.api && root.api.serverModsBusy)
-                            spacing: 8
-                            RIcon {
-                                Layout.alignment: Qt.AlignHCenter
-                                name: "search"
-                                size: 24
-                                color: Theme.dim
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTr("Search Modrinth for mods compatible with this server")
-                                color: Theme.dim
-                                font.pixelSize: Theme.fontSm
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.WordWrap
-                            }
+                            name: "search"
+                            size: 24
+                            color: Theme.dim
                         }
                     }
                 }
@@ -1953,7 +2209,8 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("Restart the server to load mod changes.")
+                        visible: root.selectedRunning
+                        text: qsTr("Restart the server to apply changes")
                         color: Theme.dim
                         font.pixelSize: Theme.fontXs
                         wrapMode: Text.WordWrap
@@ -1967,7 +2224,6 @@ Item {
         id: netDialog
         icon: "shield"
         title: qsTr("Server network and firewall")
-        subtitle: root.sel.srvName || ""
         confirmText: qsTr("Prepare rules")
         dialogWidth: 540
 
@@ -2109,5 +2365,616 @@ Item {
         }
 
         onAccepted: root.submitNet()
+    }
+
+    FileDialog {
+        id: serverPackFileDialog
+        title: qsTr("Add a server resource pack .zip")
+        nameFilters: [qsTr("Zip archives (*.zip)")]
+        onAccepted: {
+            if (root.api && root.hasSelection && selectedFile.toString() !== "")
+                root.api.addServerResourcePackFileUrl(root.api.selectedServer, selectedFile.toString());
+        }
+    }
+
+    RDialog {
+        id: resourcePacksDialog
+        icon: "image"
+        title: qsTr("Server resource packs")
+        confirmText: ""
+        cancelText: qsTr("Close")
+        dialogWidth: 860
+
+        ColumnLayout {
+            width: parent.width
+            height: 500
+            spacing: 10
+
+            // Active pack advertised in server.properties
+            Rectangle {
+                id: activePackCard
+                Layout.fillWidth: true
+                Layout.preferredHeight: activePackRow.implicitHeight + 24
+                radius: Theme.radiusMd
+                readonly property bool active: root.api ? root.api.serverResourcePackUrl !== "" : false
+                color: active
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.09)
+                    : Theme.surfaceAlt
+                border.width: 1
+                border.color: active
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.36)
+                    : Theme.border
+                antialiasing: true
+
+                Behavior on color { ColorAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic } }
+                Behavior on border.color { ColorAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic } }
+
+                RowLayout {
+                    id: activePackRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 12
+                    spacing: 12
+
+                    Rectangle {
+                        width: 38
+                        height: 38
+                        radius: Theme.radiusMd
+                        color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
+                        RIcon {
+                            anchors.centerIn: parent
+                            name: activePackCard.active ? "check" : "image"
+                            size: 18
+                            color: Theme.accent
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: !activePackCard.active
+                                ? qsTr("No resource pack offered")
+                                : (root.api && root.api.serverResourcePackRequired
+                                    ? qsTr("Resource pack required for players")
+                                    : qsTr("Resource pack offered to players"))
+                            color: Theme.text
+                            font.pixelSize: Theme.fontMd
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: root.api ? root.api.serverResourcePackUrl !== "" : false
+                            text: root.api ? root.api.serverResourcePackUrl : ""
+                            color: Theme.muted
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideMiddle
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: root.api ? root.api.serverResourcePackSha1 !== "" : false
+                            text: root.api ? qsTr("SHA1: %1").arg(root.api.serverResourcePackSha1) : ""
+                            color: Theme.dim
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideMiddle
+                        }
+                    }
+
+                    RButton {
+                        visible: root.api ? root.api.serverResourcePackUrl !== "" : false
+                        size: "sm"
+                        variant: "danger"
+                        icon: "close"
+                        text: qsTr("Turn off")
+                        enabled: root.api ? !root.api.serverResourcePacksBusy : false
+                        onClicked: root.api.clearServerResourcePack(root.api.selectedServer)
+                    }
+                    RButton {
+                        size: "sm"
+                        variant: "primary"
+                        icon: "image"
+                        text: qsTr("Offer pack")
+                        enabled: root.api
+                            ? serverResourcePacksModel.count > 0 && !root.api.serverResourcePacksBusy
+                            : false
+                        onClicked: root.openResourcePackOffer("")
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: root.selectedRunning
+                Layout.fillWidth: true
+                Layout.preferredHeight: packRestartRow.implicitHeight + 18
+                radius: Theme.radiusMd
+                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.1)
+                border.width: 1
+                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.35)
+                RowLayout {
+                    id: packRestartRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 10
+                    spacing: 8
+                    RIcon { name: "alert"; size: 15; color: Theme.warning }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Restart the server to apply resource pack changes")
+                        color: Theme.warning
+                        font.pixelSize: Theme.fontSm
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            // Modrinth search
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                RTextField {
+                    id: packSearch
+                    Layout.fillWidth: true
+                    icon: "search"
+                    placeholder: qsTr("Search resource packs on Modrinth")
+                    onAccepted: root.runPackSearch()
+                }
+                RButton {
+                    variant: "primary"
+                    icon: "search"
+                    text: qsTr("Search")
+                    loading: root.api ? root.api.serverResourcePacksBusy : false
+                    enabled: root.api ? !root.api.serverResourcePacksBusy : false
+                    onClicked: root.runPackSearch()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 12
+
+                // Modrinth results
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 220
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.border
+                        clip: true
+
+                        ListView {
+                            id: packResultsList
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            clip: true
+                            spacing: 6
+                            model: serverResourcePackResultsModel
+                            boundsBehavior: Flickable.StopAtBounds
+                            add: Transition {
+                                NumberAnimation { properties: "opacity,scale"; from: 0; to: 1; duration: Theme.durMid; easing.type: Easing.OutCubic }
+                            }
+
+                            delegate: Rectangle {
+                                width: packResultsList.width - 6
+                                height: 64
+                                radius: Theme.radiusSm
+                                color: packResultHover.hovered ? Theme.surfaceAlt : Theme.card
+                                border.width: 1
+                                border.color: packResultHover.hovered ? Theme.borderHi : Theme.border
+
+                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 8
+                                    spacing: 8
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: model.title
+                                                color: Theme.text
+                                                font.pixelSize: Theme.fontSm
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                text: model.slug
+                                                color: Theme.dim
+                                                font.pixelSize: Theme.fontXs
+                                                elide: Text.ElideRight
+                                                Layout.maximumWidth: 100
+                                            }
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: model.description
+                                            color: Theme.muted
+                                            font.pixelSize: Theme.fontXs
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: qsTr("%1 downloads").arg(model.downloadsLabel)
+                                            color: Theme.dim
+                                            font.pixelSize: Theme.fontXs
+                                        }
+                                    }
+
+                                    RButton {
+                                        size: "sm"
+                                        variant: "tonal"
+                                        icon: "download"
+                                        text: qsTr("Install")
+                                        enabled: root.api ? !root.api.serverResourcePacksBusy && !root.api.serverBusy : false
+                                        onClicked: root.installServerPack(model.slug)
+                                    }
+                                }
+
+                                HoverHandler { id: packResultHover }
+                            }
+                        }
+
+                        RIcon {
+                            anchors.centerIn: parent
+                            visible: serverResourcePackResultsModel.count === 0
+                                && !(root.api && root.api.serverResourcePacksBusy)
+                            name: "search"
+                            size: 24
+                            color: Theme.dim
+                        }
+                    }
+                }
+
+                // Local server pack library
+                ColumnLayout {
+                    Layout.preferredWidth: 270
+                    Layout.minimumWidth: 270
+                    Layout.maximumWidth: 270
+                    Layout.fillHeight: true
+                    spacing: 6
+
+                    RowLayout {
+                        spacing: 8
+                        Text {
+                            text: qsTr("Library (%1)").arg(serverResourcePacksModel.count)
+                            color: Theme.dim
+                            font.pixelSize: Theme.fontXs
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.7
+                        }
+                        Item { Layout.fillWidth: true }
+                        RButton {
+                            size: "sm"
+                            variant: "ghost"
+                            icon: "folder"
+                            text: qsTr("Folder")
+                            onClicked: root.api.openServerResourcePackDir(root.api.selectedServer)
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.border
+                        clip: true
+
+                        ListView {
+                            id: installedPacksList
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            clip: true
+                            spacing: 4
+                            model: serverResourcePacksModel
+                            boundsBehavior: Flickable.StopAtBounds
+                            add: Transition {
+                                NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Theme.durMid; easing.type: Easing.OutCubic }
+                            }
+                            remove: Transition {
+                                NumberAnimation { property: "opacity"; to: 0; duration: Theme.durFast }
+                            }
+
+                            delegate: Rectangle {
+                                width: installedPacksList.width - 6
+                                height: 38
+                                radius: Theme.radiusSm
+                                color: root.selectedPackFile === model.fileName
+                                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.09)
+                                    : (packRowHover.hovered ? Theme.surfaceAlt : "transparent")
+
+                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 2
+                                    spacing: 4
+
+                                    RIcon {
+                                        name: "image"
+                                        size: 14
+                                        color: Theme.accent
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: model.fileName
+                                        color: Theme.text
+                                        font.pixelSize: Theme.fontSm
+                                        elide: Text.ElideMiddle
+                                    }
+                                    RIconButton {
+                                        icon: "globe"
+                                        tone: "surface"
+                                        buttonSize: 28
+                                        iconSize: 13
+                                        tooltip: qsTr("Offer to players")
+                                        enabled: root.api ? !root.api.serverResourcePacksBusy : false
+                                        onClicked: root.openResourcePackOffer(model.fileName)
+                                    }
+                                    RIconButton {
+                                        icon: "trash"
+                                        tone: "danger"
+                                        buttonSize: 28
+                                        iconSize: 13
+                                        enabled: root.api ? !root.api.serverResourcePacksBusy : false
+                                        onClicked: root.removeServerPack(model.fileName)
+                                    }
+                                }
+
+                                HoverHandler { id: packRowHover }
+                            }
+                        }
+
+                        Text {
+                            anchors.centerIn: parent
+                            visible: serverResourcePacksModel.count === 0
+                            text: qsTr("Library is empty")
+                            color: Theme.dim
+                            font.pixelSize: Theme.fontSm
+                        }
+                    }
+
+                    RButton {
+                        Layout.fillWidth: true
+                        size: "sm"
+                        variant: "secondary"
+                        icon: "plus"
+                        text: qsTr("Add local .zip")
+                        enabled: root.api ? !root.api.serverResourcePacksBusy : false
+                        onClicked: serverPackFileDialog.open()
+                    }
+                }
+            }
+        }
+    }
+
+    RDialog {
+        id: packOfferDialog
+        icon: "image"
+        title: qsTr("Offer resource pack")
+        confirmText: offerMode.currentIndex === 1
+            ? qsTr("Start hosting")
+            : qsTr("Offer to players")
+        dialogWidth: 540
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            RSegmented {
+                id: offerMode
+                Layout.fillWidth: true
+                options: [qsTr("Public URL"), qsTr("Host from this PC")]
+                currentIndex: 1
+                onActivated: function (index) {
+                    offerMode.currentIndex = index;
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: selectedPackRow.implicitHeight + 20
+                radius: Theme.radiusMd
+                color: Theme.surfaceAlt
+                border.width: 1
+                border.color: Theme.border
+
+                RowLayout {
+                    id: selectedPackRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 10
+                    spacing: 10
+                    RIcon { name: "image"; size: 17; color: Theme.accent }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.selectedPackFile !== ""
+                            ? root.selectedPackFile
+                            : qsTr("No resource pack chosen")
+                        color: Theme.text
+                        font.pixelSize: Theme.fontSm
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideMiddle
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: root.selectedRunning
+                Layout.fillWidth: true
+                implicitHeight: offerRestartRow.implicitHeight + 18
+                radius: Theme.radiusMd
+                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.1)
+                border.width: 1
+                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.35)
+                RowLayout {
+                    id: offerRestartRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 10
+                    spacing: 8
+                    RIcon { name: "alert"; size: 15; color: Theme.warning }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Restart the server to apply resource pack changes")
+                        color: Theme.warning
+                        font.pixelSize: Theme.fontSm
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                visible: offerMode.currentIndex === 1
+                implicitHeight: packHostRow.implicitHeight + 20
+                radius: Theme.radiusMd
+                color: root.packHostActive
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.09)
+                    : Theme.surfaceAlt
+                border.width: 1
+                border.color: root.packHostActive
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.36)
+                    : Theme.border
+
+                Behavior on color { ColorAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic } }
+                Behavior on border.color { ColorAnimation { duration: Theme.durMid; easing.type: Easing.OutCubic } }
+
+                RowLayout {
+                    id: packHostRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 10
+                    spacing: 10
+
+                    RIcon {
+                        name: "wifi"
+                        size: 17
+                        color: root.packHostActive ? Theme.accent : Theme.dim
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.packHostActive
+                            ? root.api.serverResourcePackHostUrl
+                            : (root.packHostPending ? qsTr("Starting host…") : qsTr("Not hosting"))
+                        color: root.packHostActive ? Theme.text : Theme.muted
+                        font.pixelSize: Theme.fontSm
+                        elide: Text.ElideMiddle
+                    }
+                    RSpinner {
+                        visible: root.packHostPending
+                        size: 14
+                    }
+                    RIconButton {
+                        visible: root.packHostActive
+                        icon: "copy"
+                        tone: "surface"
+                        buttonSize: 30
+                        iconSize: 14
+                        tooltip: qsTr("Copy URL")
+                        onClicked: root.copyPackUrl(root.api.serverResourcePackHostUrl)
+                    }
+                    RButton {
+                        visible: root.packHostActive
+                        size: "sm"
+                        variant: "danger"
+                        icon: "stop"
+                        text: qsTr("Stop")
+                        onClicked: root.api.stopServerResourcePackHost()
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: offerMode.currentIndex === 0
+                spacing: 6
+                Text {
+                    text: qsTr("Public URL")
+                    color: Theme.muted
+                    font.pixelSize: Theme.fontSm
+                    font.weight: Font.Medium
+                }
+                RTextField {
+                    id: offerUrl
+                    Layout.fillWidth: true
+                    icon: "globe"
+                    placeholder: qsTr("https://example.com/packs/name.zip")
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: offerRequireRow.implicitHeight + 22
+                radius: Theme.radiusMd
+                color: offerRequire.checked
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
+                    : Theme.surfaceAlt
+                border.width: 1
+                border.color: offerRequire.checked
+                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35)
+                    : Theme.border
+
+                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                RowLayout {
+                    id: offerRequireRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 12
+                    spacing: 12
+                    RSwitch { id: offerRequire }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Require the resource pack")
+                        color: Theme.text
+                        font.pixelSize: Theme.fontMd
+                        font.weight: Font.Medium
+                    }
+                }
+            }
+        }
+
+        onAccepted: {
+            if (offerMode.currentIndex === 1) {
+                if (root.api && root.hasSelection && root.selectedPackFile !== "")
+                    root.api.startServerResourcePackHost(root.api.selectedServer,
+                                                         root.selectedPackFile,
+                                                         offerRequire.checked);
+            } else {
+                root.submitPackOffer();
+            }
+        }
+    }
+
+    TextEdit {
+        id: packClipboard
+        visible: false
+        width: 0
+        height: 0
     }
 }

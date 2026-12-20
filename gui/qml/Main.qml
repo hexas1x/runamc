@@ -16,6 +16,11 @@ ApplicationWindow {
     // "none": Runa's own frameless title bar. "system": native Qt frame.
     flags: Qt.Window | (api.frameless ? Qt.FramelessWindowHint : 0)
 
+    onClosing: {
+        if (typeof api.shutdownPackHost === "function")
+            api.shutdownPackHost();
+    }
+
     property int page: 0
     property string logOpen: ""
     property string createLoader: "vanilla"
@@ -27,8 +32,8 @@ ApplicationWindow {
     property bool bootSplash: false
     property bool shellRevealed: false
 
-    readonly property var pageIds: ["home", "library", "mods", "friends", "servers", "settings"]
-    readonly property var pageNames: [qsTr("Home"), qsTr("Builds"), qsTr("Mods"), qsTr("Friends"), qsTr("Servers"), qsTr("Settings")]
+    readonly property var pageIds: ["home", "library", "content", "friends", "servers", "settings"]
+    readonly property var pageNames: [qsTr("Home"), qsTr("Builds"), qsTr("Content"), qsTr("Friends"), qsTr("Servers"), qsTr("Settings")]
     readonly property string pageId: pageIds[page]
     readonly property string selectedBuild: api.selectedInstance
     readonly property var build: selectedBuild !== "" ? window.findBuild(selectedBuild) : ({})
@@ -37,8 +42,8 @@ ApplicationWindow {
 
     ListModel { id: buildsModel }
     ListModel { id: versionsModel }
-    ListModel { id: modsModel }
-    ListModel { id: modResultsModel }
+    ListModel { id: contentModel }
+    ListModel { id: contentResultsModel }
     ListModel { id: pendingModel }
 
     Timer {
@@ -52,8 +57,8 @@ ApplicationWindow {
         target: api
         function onInstancesJsonChanged() { window.reloadBuilds(); }
         function onVersionsJsonChanged() { window.reloadVersions(); }
-        function onModsJsonChanged() { window.reloadMods(); }
-        function onModResultsJsonChanged() { window.reloadModResults(); }
+        function onContentJsonChanged() { window.reloadContent(); }
+        function onContentResultsJsonChanged() { window.reloadContentResults(); }
         function onStatusChanged() {
             if (api.status !== "")
                 toast.show(api.status, false);
@@ -106,7 +111,7 @@ ApplicationWindow {
             var choices = [];
             for (var i = 0; i < rows.length; ++i) {
                 versionsModel.append(rows[i]);
-                if (rows[i].release === true || rows[i].type === "release")
+                if (rows[i].kind === "release" || rows[i].type === "release" || rows[i].release === true)
                     choices.push(rows[i].id);
             }
             window.versionChoices = choices;
@@ -115,29 +120,35 @@ ApplicationWindow {
         }
     }
 
-    function reloadMods() {
-        modsModel.clear();
+    function reloadContent() {
+        contentModel.clear();
         try {
-            var rows = JSON.parse(api.modsJson);
+            var rows = JSON.parse(api.contentJson);
             for (var i = 0; i < rows.length; ++i)
-                modsModel.append({ fileName: rows[i] });
+                contentModel.append({ fileName: rows[i] });
         } catch (error) {
-            console.warn("bad mods json", error);
+            console.warn("bad content json", error);
         }
     }
 
-    function reloadModResults() {
-        modResultsModel.clear();
+    function reloadContentResults() {
+        contentResultsModel.clear();
         try {
-            var rows = JSON.parse(api.modResultsJson);
+            var rows = JSON.parse(api.contentResultsJson);
             for (var i = 0; i < rows.length; ++i)
-                modResultsModel.append(rows[i]);
+                contentResultsModel.append(rows[i]);
         } catch (error) {
-            console.warn("bad mod results json", error);
+            console.warn("bad content results json", error);
         }
     }
 
     function showPage(id) {
+        if (id === "mods" || id === "resourcepacks" || id === "shaders") {
+            if (api)
+                api.selectContentKind(id);
+            page = 2;
+            return;
+        }
         var index = pageIds.indexOf(id);
         if (index >= 0)
             page = index;
@@ -378,8 +389,8 @@ ApplicationWindow {
                 }
                 RNavItem {
                     width: parent.width
-                    icon: "box"
-                    label: qsTr("Mods")
+                    icon: "layers"
+                    label: qsTr("Content")
                     active: window.page === 2
                     onClicked: window.page = 2
                 }
@@ -626,8 +637,8 @@ ApplicationWindow {
                     anchors.fill: parent
                     api: api
                     app: window
-                    installed: modsModel
-                    results: modResultsModel
+                    installed: contentModel
+                    results: contentResultsModel
                     pending: pendingModel
                     visible: opacity > 0.01
                     opacity: window.page === 2 ? 1 : 0
@@ -1118,15 +1129,25 @@ ApplicationWindow {
         window.shellRevealed = !window.bootSplash;
         window.reloadBuilds();
         window.reloadVersions();
-        window.reloadMods();
-        window.reloadModResults();
+        window.reloadContent();
+        window.reloadContentResults();
         if (api.accent !== "")
             Theme.accent = api.accent;
         var start = window.pageIds.indexOf(api.startPage);
         if (start >= 0)
             window.page = start;
-        else if (api.startPage === "mods-installed")
+        else if (api.startPage === "mods" || api.startPage === "mods-installed") {
             window.page = 2;
+            api.selectContentKind("mods");
+        }
+        else if (api.startPage === "resourcepacks" || api.startPage === "resourcepacks-installed") {
+            window.page = 2;
+            api.selectContentKind("resourcepacks");
+        }
+        else if (api.startPage === "shaders" || api.startPage === "shaders-installed") {
+            window.page = 2;
+            api.selectContentKind("shaders");
+        }
         else if (api.startPage === "create")
             window.openCreate();
         else if (api.startPage === "log") {
@@ -1140,9 +1161,12 @@ ApplicationWindow {
         else if (api.startPage === "server-create"
                  || api.startPage === "server-import"
                  || api.startPage === "server-remove"
+                 || api.startPage === "server-wipe"
                  || api.startPage === "server-mods"
                  || api.startPage === "server-net"
-                 || api.startPage === "server-start") {
+                 || api.startPage === "server-start"
+                 || api.startPage === "server-resourcepacks"
+                 || api.startPage === "server-resourcepack-offer") {
             window.page = 4;
             Qt.callLater(function () {
                 if (api.startPage === "server-create")
@@ -1151,12 +1175,18 @@ ApplicationWindow {
                     serversPage.openImport();
                 else if (api.startPage === "server-remove")
                     serversPage.openRemove();
+                else if (api.startPage === "server-wipe")
+                    serversPage.openWipe();
                 else if (api.startPage === "server-mods")
                     serversPage.openMods();
                 else if (api.startPage === "server-net")
                     serversPage.openNet();
                 else if (api.startPage === "server-start")
                     serversPage.openStart();
+                else if (api.startPage === "server-resourcepacks")
+                    serversPage.openResourcePacks();
+                else if (api.startPage === "server-resourcepack-offer")
+                    serversPage.openResourcePackOffer();
             });
         }
         if (window.versionChoices.length === 0)

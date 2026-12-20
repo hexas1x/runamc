@@ -73,6 +73,7 @@ warn() {
 QML_MODULES=(
     QtQuick
     QtQuick/Controls
+    QtQuick/Dialogs
     QtQuick/Templates
     QtQuick/Layouts
     QtQuick/Shapes
