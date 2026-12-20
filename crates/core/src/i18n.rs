@@ -223,8 +223,8 @@ fn tr_ru(key: &'static str) -> Option<&'static str> {
         "  runa -Bp[dn] <name>              launch build" => {
             "  runa -Bp[dn] <имя>               запустить сборку"
         }
-        "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|F <dir>|r <file>|d]  build mods" => {
-            "  runa -Bm <имя> [l|s <з>|a <slug>|f <путь>|F <папка>|r <файл>|d]  моды сборки"
+        "  runa -Bm[l|s|a|f|F|r|d] <name>  build mods (F folder import)" => {
+            "  runa -Bm[l|s|a|f|F|r|d] <имя>   моды сборки (F импорт папки)"
         }
         "  runa -Z[sj]                      net status (s status, j json)" => {
             "  runa -Z[sj]                      сеть: статус (s статус, j json)"

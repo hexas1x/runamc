@@ -1034,7 +1034,7 @@ fn help_cmd(path: &[String]) -> Result<()> {
                 "  runa -Bi[j] <name>               build info",
                 "  runa -Br[y] <name>               remove build",
                 "  runa -Bp[dn] <name>              launch build",
-                "  runa -Bm <name> [l|s <q>|a <slug>|f <path>|F <dir>|r <file>|d]  build mods",
+                "  runa -Bm[l|s|a|f|F|r|d] <name>  build mods (F folder import)",
                 "  runa -Z[sj]                      net status (s status, j json)",
                 "  runa -Zj <network>               net join",
                 "  runa -Zp [-n network] [-p port]  net prepare",
@@ -1063,7 +1063,7 @@ fn is_short_cluster(arg: &str) -> bool {
     };
     let mut chars = rest.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_uppercase())
-        && chars.all(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_alphabetic())
 }
 
 fn push_mod_flags(
@@ -1085,12 +1085,13 @@ fn push_mod_flags(
 }
 
 fn expand_short_args(args: Vec<String>) -> Result<Vec<String>> {
-    let Some(first) = args.first() else {
+    let Some(first) = args.first().cloned() else {
         return Ok(args);
     };
-    if !is_short_cluster(first) {
+    if !is_short_cluster(&first) {
         return Ok(args);
     }
+    let mut tail: Vec<String> = args.into_iter().skip(1).collect();
     let rest = &first[1..];
     let (primary, mods) = rest.split_at(1);
     let mut out: Vec<String> = Vec::new();
@@ -1163,11 +1164,18 @@ fn expand_short_args(args: Vec<String>) -> Result<Vec<String>> {
                 }
             }
         }
-        "B" => expand_builds(mods, &mut out)?,
+        "B" => {
+            expand_builds(mods, &mut out)?;
+            // `runa -Bm <name> <action> ...` keeps the build name before the action.
+            if mods.starts_with('m') && !tail.is_empty() {
+                let name = tail.remove(0);
+                out.insert(2, name);
+            }
+        }
         "Z" => expand_net(mods, &mut out)?,
         _ => anyhow::bail!("{}", tf("unknown short command '-{0}'", &[&primary])),
     }
-    out.extend(args.into_iter().skip(1));
+    out.extend(tail);
     Ok(out)
 }
 
